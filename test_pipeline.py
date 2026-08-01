@@ -1,0 +1,181 @@
+"""
+Офлайн-перевірка пайплайну: без мережі, без ключа, без pytest.
+
+    python test_pipeline.py
+
+Перевіряє те, що реально може зламатись мовчки: серіалізацію схеми,
+агрегати звіту, поведінку на невалідній відповіді LLM і на 429.
+"""
+
+import asyncio
+import json
+
+import llm_client
+from integrations import build_digest
+from report import build_csv, build_report
+from schema import (
+    Category,
+    ClassifiedRequest,
+    Department,
+    Language,
+    Priority,
+    ProcessingStatus,
+    RequestAnalysis,
+    fallback_request,
+)
+
+ROW = {"id": "REQ-001", "channel": "Slack", "timestamp": "2026-06-08 09:14", "raw_text": "треба звіт"}
+
+
+def make(**overrides) -> ClassifiedRequest:
+    base = dict(
+        id="REQ-000",
+        channel="Slack",
+        timestamp="2026-06-08 09:00",
+        raw_text="текст",
+        language=Language.UK,
+        short_summary="Коротка суть",
+        category=Category.AUTOMATION,
+        target_department=Department.MARKETING,
+        requested_actions=["зробити щось"],
+        priority=Priority.MEDIUM,
+        priority_reason="бо так",
+        needs_clarification=False,
+        confidence=0.9,
+    )
+    return ClassifiedRequest(**{**base, **overrides})
+
+
+def test_unknown_department_serializes_to_null():
+    data = make(target_department=Department.UNKNOWN).model_dump(mode="json")
+    assert data["target_department"] is None, data["target_department"]
+    assert make().model_dump(mode="json")["target_department"] == "маркетинг"
+
+
+def test_empty_deadline_serializes_to_null():
+    assert make().model_dump(mode="json")["mentioned_deadline"] is None
+    assert make(mentioned_deadline="  до п'ятниці ").model_dump(mode="json")["mentioned_deadline"] == "до п'ятниці"
+
+
+def test_confidence_is_clamped():
+    # Модель зрідка віддає значення поза [0,1] — це не привід палити retry.
+    assert make(confidence=1.4).confidence == 1.0
+    assert make(confidence=-0.2).confidence == 0.0
+
+
+def test_report_aggregates():
+    results = [
+        make(id="A", category=Category.AUTOMATION, priority=Priority.HIGH, mentioned_deadline="сьогодні"),
+        make(id="B", category=Category.AUTOMATION, priority=Priority.LOW),
+        make(
+            id="C",
+            category=Category.OUT_OF_SCOPE,
+            target_department=Department.UNKNOWN,
+            needs_clarification=True,
+            clarifying_questions=["Що саме треба?"],
+            confidence=0.3,
+        ),
+    ]
+    md = build_report(results)
+    assert "Усього запитів: **3**" in md
+    assert "- автоматизація: 2" in md
+    assert "- інтеграція: 0" in md          # порожні категорії теж видно
+    assert "- high: 1" in md
+    assert "- не визначено: 1" in md
+    assert "## Потребують уточнення (1)" in md
+    assert "Що саме треба?" in md
+    assert "(дедлайн: сьогодні)" in md
+    assert "## Низька впевненість моделі (1)" in md
+
+    rows = build_csv(results).strip().split("\n")
+    assert len(rows) == 4, rows                       # заголовок + 3
+    assert rows[0].startswith("id,channel")
+    assert "ProcessingStatus" not in build_csv(results)  # enum'и мають бути значеннями
+
+
+def test_duplicate_section():
+    results = [
+        make(id="A", related_request_ids=["B"]),
+        make(id="B", related_request_ids=["A"]),
+    ]
+    md = build_report(results)
+    assert "## Схоже на дублікати (1)" in md
+    assert "A, B" in md
+
+
+def test_fallback_row_is_visible_not_swallowed():
+    r = fallback_request(ROW, "429 RESOURCE_EXHAUSTED")
+    assert r.processing_status is ProcessingStatus.FALLBACK
+    assert r.needs_clarification is True
+    md = build_report([r])
+    assert "## Помилки обробки (1)" in md
+    assert "429" in md
+    assert json.loads(json.dumps(r.model_dump(mode="json"), ensure_ascii=False))["id"] == "REQ-001"
+
+
+def test_digest_mentions_urgent_and_unclear():
+    text = build_digest([
+        make(id="A", priority=Priority.HIGH),
+        make(id="B", needs_clarification=True),
+    ])
+    assert "🔥 Терміново (1)" in text and "A —" in text
+    assert "❓ Потребують уточнення (1)" in text and "B —" in text
+
+
+def _patch_generate(fn):
+    llm_client._generate = fn
+
+
+def test_invalid_llm_output_falls_back_after_retries():
+    calls = 0
+
+    async def broken(_prompt):
+        nonlocal calls
+        calls += 1
+        return RequestAnalysis.model_validate_json('{"nonsense": true}')  # ValidationError
+
+    _patch_generate(broken)
+    llm_client.MAX_ATTEMPTS = 2
+    result = asyncio.run(llm_client.classify_request(ROW))
+    assert calls == 2, calls
+    assert result.processing_status is ProcessingStatus.FALLBACK
+    assert "невалідна структура" in (result.error or "")
+
+
+def test_transient_error_is_retried_then_succeeds():
+    calls = 0
+
+    async def flaky(_prompt):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: quota")
+        return RequestAnalysis(
+            language=Language.UK,
+            short_summary="ок",
+            category=Category.REPORT_ANALYTICS,
+            target_department=Department.ANALYTICS,
+            requested_actions=["зробити звіт"],
+            priority=Priority.MEDIUM,
+            priority_reason="є потреба, дедлайну немає",
+            needs_clarification=False,
+            confidence=0.8,
+        )
+
+    _patch_generate(flaky)
+    llm_client.MAX_ATTEMPTS = 3
+    result = asyncio.run(llm_client.classify_request(ROW))
+    assert calls == 2, calls
+    assert result.processing_status is ProcessingStatus.OK
+    assert result.id == "REQ-001" and result.raw_text == "треба звіт"
+    assert result.category is Category.REPORT_ANALYTICS
+
+
+if __name__ == "__main__":
+    original_sleep = asyncio.sleep
+    asyncio.sleep = lambda *_a, **_k: original_sleep(0)  # не чекаємо backoff у тестах
+    tests = [v for k, v in sorted(vars().items()) if k.startswith("test_") and callable(v)]
+    for t in tests:
+        t()
+        print(f"ok  {t.__name__}")
+    print(f"\n{len(tests)} перевірок пройдено.")
