@@ -94,7 +94,7 @@ docker run --rm --env-file .env -v "$PWD/output:/app/output" request-triage
 | Змінна | Обов'язкова | Що робить |
 |---|---|---|
 | `GEMINI_API_KEY` | так | ключ з AI Studio |
-| `GEMINI_MODEL` | ні | за замовчуванням `gemini-2.5-flash` |
+| `GEMINI_MODEL` | ні | за замовчуванням `gemini-3.6-flash` |
 | `CONCURRENCY` | ні | скільки запитів до LLM одночасно, дефолт 5 |
 | `GOOGLE_SHEET_ID` | ні | якщо заданий — результат ще й пишеться в Google Sheet |
 | `GOOGLE_CREDENTIALS_FILE` | ні | шлях до service-account JSON, дефолт `credentials.json` |
