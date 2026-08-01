@@ -14,6 +14,8 @@
 import asyncio
 import os
 import random
+import time
+from collections import deque
 
 from dotenv import load_dotenv
 from google import genai
@@ -24,8 +26,24 @@ from schema import ClassifiedRequest, RequestAnalysis, fallback_request
 
 load_dotenv()
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+try:
+    # Якщо в оточенні стоїть aiodns, aiohttp бере асинхронний DNS-резолвер,
+    # який на Windows не бачить системних DNS-серверів і валить кожен async-виклик
+    # у "Could not contact DNS servers" (синхронний при цьому працює).
+    # У чистому venv з requirements.txt aiodns немає і рядок нічого не робить.
+    import aiohttp.connector
+    import aiohttp.resolver
+
+    aiohttp.connector.DefaultResolver = aiohttp.resolver.ThreadedResolver
+except ImportError:
+    pass
+
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 MAX_ATTEMPTS = 3
+
+# Змінюй, коли міняєш SYSTEM_PROMPT: версія входить у ключ кешу, інакше після
+# правки промпту прогін мовчки перевикористає старі класифікації.
+PROMPT_VERSION = "v1"
 
 _client: genai.Client | None = None
 
@@ -112,12 +130,50 @@ _CONFIG = types.GenerateContentConfig(
 usage = {"prompt": 0, "output": 0, "calls": 0}
 
 
+class _RpmLimiter:
+    """
+    Клієнтський ліміт запитів на хвилину.
+
+    Ретраї з backoff самі по собі 429 переживають, але на великому обсязі це
+    погана стратегія: ми б'ємось у стелю квоти, отримуємо 429, чекаємо, б'ємось
+    знову. Половина викликів іде в нікуди, а частина рядків доходить до
+    fallback просто тому, що витратила всі спроби на очікування.
+    Дешевше не перевищувати ліміт, ніж реагувати на його перевищення.
+
+    RPM=0 вимикає обмеження.
+    """
+
+    def __init__(self, rpm: int):
+        self.rpm = rpm
+        self._calls: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        if self.rpm <= 0:
+            return
+        # Лок тримається і під час сну — так черга залишається FIFO і дві
+        # задачі не проскакують крізь одне й те саме вільне місце.
+        async with self._lock:
+            while True:
+                now = time.monotonic()
+                while self._calls and now - self._calls[0] >= 60:
+                    self._calls.popleft()
+                if len(self._calls) < self.rpm:
+                    self._calls.append(now)
+                    return
+                await asyncio.sleep(60 - (now - self._calls[0]) + 0.05)
+
+
+limiter = _RpmLimiter(int(os.getenv("RPM", "15")))
+
+
 def _is_transient(exc: Exception) -> bool:
     text = str(exc).lower()
     return any(m in text for m in ("429", "resource_exhausted", "500", "503", "unavailable", "timeout", "deadline"))
 
 
 async def _generate(prompt: str) -> RequestAnalysis:
+    await limiter.acquire()
     resp = await get_client().aio.models.generate_content(
         model=MODEL, contents=prompt, config=_CONFIG
     )
@@ -203,30 +259,53 @@ _DEDUP_PROMPT = """\
 """
 
 
+_DEDUP_CHUNK = 150
+
+_DEDUP_CONFIG = types.GenerateContentConfig(
+    response_mime_type="application/json",
+    response_schema=_DuplicateGroups,
+    temperature=0.0,
+)
+
+
+async def _dedup_chunk(chunk: list[ClassifiedRequest]) -> list[list[str]]:
+    listing = "\n".join(f"{r.id}: {r.short_summary}" for r in chunk)
+    await limiter.acquire()
+    resp = await get_client().aio.models.generate_content(
+        model=MODEL, contents=_DEDUP_PROMPT.format(listing=listing), config=_DEDUP_CONFIG
+    )
+    if resp.usage_metadata:
+        usage["prompt"] += resp.usage_metadata.prompt_token_count or 0
+        usage["output"] += resp.usage_metadata.candidates_token_count or 0
+        usage["calls"] += 1
+    groups = resp.parsed or _DuplicateGroups.model_validate_json(resp.text or "{}")
+    return [g.request_ids for g in groups.groups]
+
+
 async def link_duplicates(results: list[ClassifiedRequest]) -> None:
-    """Проставляє related_request_ids на місці. Помилка тут не критична — просто пропускаємо."""
-    listing = "\n".join(f"{r.id}: {r.short_summary}" for r in results)
-    try:
-        resp = await get_client().aio.models.generate_content(
-            model=MODEL,
-            contents=_DEDUP_PROMPT.format(listing=listing),
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=_DuplicateGroups,
-                temperature=0.0,
-            ),
-        )
-        if resp.usage_metadata:
-            usage["prompt"] += resp.usage_metadata.prompt_token_count or 0
-            usage["output"] += resp.usage_metadata.candidates_token_count or 0
-            usage["calls"] += 1
-        groups = resp.parsed or _DuplicateGroups.model_validate_json(resp.text or "{}")
-    except Exception as e:
-        print(f"  ! дедуплікацію пропущено: {type(e).__name__}: {e}")
-        return
+    """
+    Проставляє related_request_ids на місці.
+
+    Ріжемо на чанки: весь інбокс в одному промпті — це і вихід за контекст на
+    великих обсягах, і падіння якості (у списку на тисячі рядків модель
+    перестає бачити пари). Ціна: дублікати, що потрапили в різні чанки,
+    не знайдуться. Вхідний порядок тут допомагає — схожі запити зазвичай
+    приходять близько в часі, а отже і в сусідніх рядках CSV.
+
+    Помилка на цьому кроці не критична: основний результат уже є, тому просто
+    пропускаємо чанк і йдемо далі, а не валимо прогін.
+    """
+    chunks = [results[i : i + _DEDUP_CHUNK] for i in range(0, len(results), _DEDUP_CHUNK)]
+    outcomes = await asyncio.gather(
+        *(_dedup_chunk(c) for c in chunks), return_exceptions=True
+    )
 
     by_id = {r.id: r for r in results}
-    for group in groups.groups:
-        ids = [i for i in group.request_ids if i in by_id]
-        for rid in ids:
-            by_id[rid].related_request_ids = [other for other in ids if other != rid]
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            print(f"  ! чанк дедуплікації пропущено: {type(outcome).__name__}: {outcome}")
+            continue
+        for group in outcome:
+            ids = [i for i in group if i in by_id]
+            for rid in ids:
+                by_id[rid].related_request_ids = [other for other in ids if other != rid]
