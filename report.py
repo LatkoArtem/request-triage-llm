@@ -13,6 +13,54 @@ from collections import Counter
 from schema import Category, ClassifiedRequest, Priority, ProcessingStatus
 
 
+def find_contradictions(results: list[ClassifiedRequest]) -> list[tuple[str, str]]:
+    """
+    Перевірки, які не потребують еталонної розмітки.
+
+    Ручна розмітка (eval_gold.csv) відповідає на питання "чи правильно", але
+    вона не масштабується — ніхто не розмічатиме тисячі запитів руками.
+    Ці ж правила ловлять помилки з внутрішньої суперечності самого запису,
+    тому працюють на будь-якому обсязі й на кожному прогоні.
+
+    Вони не замінюють оцінку якості: суперечності немає ще не означає, що
+    класифікація правильна. Але кожне спрацювання — це майже напевно дефект.
+    """
+    problems = []
+    for r in results:
+        if r.needs_clarification and not r.clarifying_questions:
+            problems.append((r.id, "позначено як розмите, але жодного питання не сформульовано"))
+
+        actionable = r.category not in (Category.OUT_OF_SCOPE, Category.QUESTION_CONSULTATION)
+        if actionable and not r.needs_clarification and not r.requested_actions:
+            problems.append((r.id, "взято в роботу як зрозумілий запит, але список дій порожній"))
+
+        if r.category is Category.OUT_OF_SCOPE and r.priority is Priority.HIGH:
+            problems.append((r.id, "поза скоупом, але високий пріоритет"))
+
+        deadline = r.model_dump(mode="json")["mentioned_deadline"]
+        if deadline and r.priority is Priority.LOW:
+            problems.append((r.id, f"вказано дедлайн «{deadline}», але пріоритет low"))
+
+        if r.processing_status is ProcessingStatus.OK and not r.short_summary.strip():
+            problems.append((r.id, "порожній short_summary"))
+
+    # Дублікати мають бути в одній категорії: якщо два запити просять одне й те
+    # саме, а класифіковані по-різному, помиляється або дедуплікація, або
+    # класифікація. У будь-якому разі це варто побачити.
+    by_id = {r.id: r for r in results}
+    seen = set()
+    for r in results:
+        group = tuple(sorted([r.id, *r.related_request_ids]))
+        if len(group) < 2 or group in seen:
+            continue
+        seen.add(group)
+        categories = {by_id[i].category.value for i in group if i in by_id}
+        if len(categories) > 1:
+            problems.append((", ".join(group), f"визнані дублікатами, але категорії різні: {', '.join(sorted(categories))}"))
+
+    return problems
+
+
 def _counts(results: list[ClassifiedRequest], key) -> list[tuple[str, int]]:
     counter = Counter(key(r) for r in results)
     return sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -78,6 +126,13 @@ def build_report(results: list[ClassifiedRequest]) -> str:
         lines += ["", f"## Помилки обробки ({len(failed)}) — потрібен ручний розбір", ""]
         for r in failed:
             lines.append(f"- **{r.id}** — {r.error}")
+
+    contradictions = find_contradictions(results)
+    lines += ["", f"## Автоматичні перевірки ({len(contradictions)})", ""]
+    if not contradictions:
+        lines.append("_Внутрішніх суперечностей не знайдено._")
+    for rid, problem in contradictions:
+        lines.append(f"- **{rid}** — {problem}")
 
     low_conf = [r for r in results if r.confidence < 0.6 and r.processing_status is ProcessingStatus.OK]
     if low_conf:

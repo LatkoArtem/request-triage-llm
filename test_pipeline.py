@@ -171,6 +171,27 @@ def test_transient_error_is_retried_then_succeeds():
     assert result.category is Category.REPORT_ANALYTICS
 
 
+def test_contradictions_catch_broken_records_without_gold_labels():
+    from report import find_contradictions
+
+    clean = [make(id="OK", requested_actions=["зробити щось"])]
+    assert find_contradictions(clean) == [], find_contradictions(clean)
+
+    broken = [
+        make(id="A", needs_clarification=True, clarifying_questions=[]),
+        make(id="B", requested_actions=[]),
+        make(id="C", category=Category.OUT_OF_SCOPE, priority=Priority.HIGH),
+        make(id="D", mentioned_deadline="сьогодні", priority=Priority.LOW),
+        # Дублікати з різними категоріями: помиляється або дедуплікація,
+        # або класифікація — у будь-якому разі це треба побачити.
+        make(id="E", related_request_ids=["F"], category=Category.AUTOMATION),
+        make(id="F", related_request_ids=["E"], category=Category.INTEGRATION),
+    ]
+    flagged = {rid for rid, _ in find_contradictions(broken)}
+    assert {"A", "B", "C", "D"} <= flagged, flagged
+    assert "E, F" in flagged, flagged
+
+
 def test_json_output_can_be_read_back():
     # На цьому тримається кеш: те, що ми записали в output.json, має
     # без ручного мапінгу читатись назад у модель (null -> "не визначено" тощо).
