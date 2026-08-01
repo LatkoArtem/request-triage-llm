@@ -1,0 +1,19 @@
+id,category,target_department,priority,needs_clarification
+REQ-001,автоматизація,маркетинг,medium,false
+REQ-002,автоматизація,,low,true
+REQ-003,автоматизація,продажі,medium,false
+REQ-004,питання/консультація,контент,low,false
+REQ-005,звіт/аналітика,фінанси/бухгалтерія,high,false
+REQ-006,автоматизація,аналітика,medium,false
+REQ-007,баг/підтримка,фінанси/бухгалтерія,high,false
+REQ-008,поза скоупом,,low,false
+REQ-009,автоматизація,HR,medium,false
+REQ-010,автоматизація,маркетинг,medium,false
+REQ-011,звіт/аналітика,,low,true
+REQ-012,поза скоупом,SMM,low,false
+REQ-013,звіт/аналітика,маркетинг,medium,false
+REQ-014,питання/консультація,,low,true
+REQ-015,автоматизація,контент,medium,false
+REQ-016,баг/підтримка,підтримка/IT,low,false
+REQ-017,інтеграція,підтримка/IT,high,false
+REQ-018,звіт/аналітика,аналітика,medium,false

@@ -41,8 +41,9 @@ except ImportError:
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 MAX_ATTEMPTS = 3
 
-# Змінюй, коли міняєш SYSTEM_PROMPT: версія входить у ключ кешу, інакше після
-# правки промпту прогін мовчки перевикористає старі класифікації.
+# Версія промпту входить у ключ кешу. Поки вона не змінена після правки
+# SYSTEM_PROMPT, прогін мовчки перевикористовує старі класифікації — я на
+# цьому вже спіймався, тому тримаю константу поруч із самим промптом.
 PROMPT_VERSION = "v2"
 
 _client: genai.Client | None = None
@@ -53,7 +54,10 @@ def get_client() -> genai.Client:
     if _client is None:
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
-            raise RuntimeError("GEMINI_API_KEY не заданий — скопіюй .env.example у .env")
+            raise RuntimeError(
+                "GEMINI_API_KEY не заданий. Ключ береться в Google AI Studio "
+                "і вписується у файл .env — шаблон лежить у .env.example"
+            )
         _client = genai.Client(api_key=api_key)
     return _client
 
