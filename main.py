@@ -104,8 +104,11 @@ async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedReq
     return list(await asyncio.gather(*(one(row) for row in rows)))
 
 
-async def run(input_csv: Path, limit: int | None, concurrency: int, no_cache: bool) -> None:
+async def run(input_csv: Path, limit: int | None, concurrency: int, no_cache: bool, only: str | None) -> None:
     rows = load_requests(input_csv)
+    if only:
+        wanted = {i.strip() for i in only.split(",")}
+        rows = [r for r in rows if r["id"] in wanted]
     if limit:
         rows = rows[:limit]
     OUTPUT_DIR.mkdir(exist_ok=True)
@@ -156,8 +159,11 @@ def main() -> None:
     parser.add_argument(
         "--no-cache", action="store_true", help="почати з нуля, ігноруючи output/cache.jsonl"
     )
+    parser.add_argument(
+        "--only", help="обробити лише вказані id через кому, напр. REQ-002,REQ-017"
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache))
+    asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache, args.only))
 
 
 if __name__ == "__main__":
