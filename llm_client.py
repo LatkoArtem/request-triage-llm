@@ -293,9 +293,9 @@ async def _dedup_chunk(chunk: list[ClassifiedRequest]) -> list[list[str]]:
     return [g.request_ids for g in groups.groups]
 
 
-async def link_duplicates(results: list[ClassifiedRequest]) -> None:
+async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
     """
-    Проставляє related_request_ids на місці.
+    Шукає групи запитів, які просять одне й те саме.
 
     Ріжемо на чанки: весь інбокс в одному промпті — це і вихід за контекст на
     великих обсягах, і падіння якості (у списку на тисячі рядків модель
@@ -311,12 +311,18 @@ async def link_duplicates(results: list[ClassifiedRequest]) -> None:
         *(_dedup_chunk(c) for c in chunks), return_exceptions=True
     )
 
-    by_id = {r.id: r for r in results}
+    groups = []
     for outcome in outcomes:
         if isinstance(outcome, BaseException):
             print(f"  ! чанк дедуплікації пропущено: {type(outcome).__name__}: {outcome}")
             continue
-        for group in outcome:
-            ids = [i for i in group if i in by_id]
-            for rid in ids:
-                by_id[rid].related_request_ids = [other for other in ids if other != rid]
+        groups.extend(outcome)
+    return groups
+
+
+def apply_duplicate_groups(results: list[ClassifiedRequest], groups: list[list[str]]) -> None:
+    by_id = {r.id: r for r in results}
+    for group in groups:
+        ids = [i for i in group if i in by_id]
+        for rid in ids:
+            by_id[rid].related_request_ids = [other for other in ids if other != rid]

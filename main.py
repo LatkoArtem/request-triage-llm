@@ -18,7 +18,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from integrations import send_telegram_digest, write_to_sheet
-from llm_client import MODEL, PROMPT_VERSION, classify_request, link_duplicates, usage
+from llm_client import (
+    MODEL,
+    PROMPT_VERSION,
+    apply_duplicate_groups,
+    classify_request,
+    find_duplicate_groups,
+    usage,
+)
 from report import build_csv, build_report
 from schema import ClassifiedRequest, ProcessingStatus
 
@@ -26,6 +33,7 @@ load_dotenv()
 
 OUTPUT_DIR = Path("output")
 CACHE_FILE = OUTPUT_DIR / "cache.jsonl"
+DEDUP_CACHE_FILE = OUTPUT_DIR / "dedup_cache.json"
 
 
 def load_requests(path: Path) -> list[dict]:
@@ -72,6 +80,39 @@ def append_cache(key: str, result: ClassifiedRequest) -> None:
         )
 
 
+async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
+    """
+    Дедуплікація з кешем. Вона залежить від усього набору, а не від окремого
+    рядка, тому в загальний кеш не вписується — ключ рахується від усіх
+    summary разом.
+
+    Кеш тут потрібен не стільки заради економії, скільки заради того, щоб
+    повторний запуск при вичерпаній квоті не затер уже знайдені зв'язки:
+    без нього невдалий прогін мовчки віддавав порожній related_request_ids
+    і псував раніше отриманий output.json.
+    """
+    listing = "\n".join(f"{r.id}: {r.short_summary}" for r in results)
+    key = hashlib.sha1(f"{PROMPT_VERSION}|{MODEL}|{listing}".encode("utf-8")).hexdigest()
+
+    cache = {}
+    if DEDUP_CACHE_FILE.exists():
+        try:
+            cache = json.loads(DEDUP_CACHE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            cache = {}
+    if key in cache:
+        print("  беремо з кешу")
+        return cache[key]
+
+    groups = await find_duplicate_groups(results)
+    if groups:
+        cache[key] = groups
+        DEDUP_CACHE_FILE.write_text(
+            json.dumps(cache, ensure_ascii=False), encoding="utf-8"
+        )
+    return groups
+
+
 async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedRequest]:
     cached = load_cache()
     hits = sum(1 for row in rows if cache_key(row) in cached)
@@ -112,14 +153,15 @@ async def run(input_csv: Path, limit: int | None, concurrency: int, no_cache: bo
     if limit:
         rows = rows[:limit]
     OUTPUT_DIR.mkdir(exist_ok=True)
-    if no_cache and CACHE_FILE.exists():
-        CACHE_FILE.unlink()
+    if no_cache:
+        CACHE_FILE.unlink(missing_ok=True)
+        DEDUP_CACHE_FILE.unlink(missing_ok=True)
     print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
 
     results = await classify_all(rows, concurrency)
 
     print("Шукаю дублікати...")
-    await link_duplicates(results)
+    apply_duplicate_groups(results, await dedup_groups(results))
 
     payload = [r.model_dump(mode="json") for r in results]
     (OUTPUT_DIR / "output.json").write_text(
