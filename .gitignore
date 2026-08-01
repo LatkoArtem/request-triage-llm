@@ -1,0 +1,19 @@
+# Секрети
+.env
+credentials.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# OS / IDE / тулінг
+.DS_Store
+.vscode/
+.idea/
+.omc/
+
+# output/ навмисно НЕ ігнорується: результат прогону на input_requests.csv
+# закомічений, щоб його було видно без запуску з ключем.
