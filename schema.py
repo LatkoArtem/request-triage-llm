@@ -90,6 +90,19 @@ class RequestAnalysis(BaseModel):
         # ще один retry на формально невалідному, але змістовно ок відповіді.
         return min(1.0, max(0.0, v))
 
+    # Зворотні перетворення до серіалізаторів нижче: завдяки їм output.json
+    # можна прочитати назад у модель без ручного мапінгу — на цьому тримається
+    # кеш прогонів.
+    @field_validator("target_department", mode="before")
+    @classmethod
+    def _dept_from_null(cls, v):
+        return Department.UNKNOWN if v is None else v
+
+    @field_validator("mentioned_deadline", mode="before")
+    @classmethod
+    def _deadline_from_null(cls, v):
+        return "" if v is None else v
+
     @field_serializer("target_department")
     def _dept_to_null(self, v: Department) -> Optional[str]:
         return None if v is Department.UNKNOWN else v.value

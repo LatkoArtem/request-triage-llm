@@ -171,6 +171,39 @@ def test_transient_error_is_retried_then_succeeds():
     assert result.category is Category.REPORT_ANALYTICS
 
 
+def test_json_output_can_be_read_back():
+    # На цьому тримається кеш: те, що ми записали в output.json, має
+    # без ручного мапінгу читатись назад у модель (null -> "не визначено" тощо).
+    original = make(target_department=Department.UNKNOWN, mentioned_deadline="")
+    restored = ClassifiedRequest.model_validate(original.model_dump(mode="json"))
+    assert restored == original
+
+
+def test_cache_key_reacts_to_text_and_model():
+    import main
+
+    base = dict(ROW)
+    key = main.cache_key(base)
+    assert main.cache_key(dict(base)) == key                       # стабільний
+    assert main.cache_key({**base, "raw_text": "інше"}) != key      # текст переписали
+    llm_client.MODEL, main.MODEL = main.MODEL, "gemini-інша"
+    assert main.cache_key(base) != key                             # модель змінили
+    main.MODEL = llm_client.MODEL
+
+
+def test_rpm_limiter_evicts_old_calls_and_can_be_disabled():
+    import time
+
+    limiter = llm_client._RpmLimiter(2)
+    limiter._calls.extend([time.monotonic() - 61, time.monotonic() - 61])
+    asyncio.run(limiter.acquire())  # обидва старіші за 60с — мають випасти з вікна
+    assert len(limiter._calls) == 1, limiter._calls
+
+    disabled = llm_client._RpmLimiter(0)
+    asyncio.run(disabled.acquire())
+    assert not disabled._calls
+
+
 if __name__ == "__main__":
     original_sleep = asyncio.sleep
     asyncio.sleep = lambda *_a, **_k: original_sleep(0)  # не чекаємо backoff у тестах

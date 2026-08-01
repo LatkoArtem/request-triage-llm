@@ -10,6 +10,7 @@
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,13 +18,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from integrations import send_telegram_digest, write_to_sheet
-from llm_client import classify_request, link_duplicates, usage
+from llm_client import MODEL, PROMPT_VERSION, classify_request, link_duplicates, usage
 from report import build_csv, build_report
 from schema import ClassifiedRequest, ProcessingStatus
 
 load_dotenv()
 
 OUTPUT_DIR = Path("output")
+CACHE_FILE = OUTPUT_DIR / "cache.jsonl"
 
 
 def load_requests(path: Path) -> list[dict]:
@@ -35,17 +37,64 @@ def load_requests(path: Path) -> list[dict]:
     return rows
 
 
+def cache_key(row: dict) -> str:
+    """
+    Ключ рахується від тексту, а не від id: якщо запит переписали, це вже
+    інший запит. Модель і версія промпту теж входять — інакше після заміни
+    моделі прогін мовчки віддасть старі класифікації.
+    """
+    raw = f"{PROMPT_VERSION}|{MODEL}|{row['id']}|{row.get('raw_text', '')}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def load_cache() -> dict[str, ClassifiedRequest]:
+    if not CACHE_FILE.exists():
+        return {}
+    cached = {}
+    with CACHE_FILE.open(encoding="utf-8") as f:
+        for line in f:
+            try:
+                entry = json.loads(line)
+                cached[entry["key"]] = ClassifiedRequest.model_validate(entry["result"])
+            except Exception:
+                continue  # побитий рядок кешу — не привід падати, просто переробимо запит
+    return cached
+
+
+def append_cache(key: str, result: ClassifiedRequest) -> None:
+    # Дописуємо одразу після кожної успішної класифікації, а не в кінці:
+    # сенс кешу саме в тому, щоб пережити падіння посеред прогону.
+    # Fallback'и не кешуємо — наступний запуск має спробувати їх ще раз.
+    with CACHE_FILE.open("a", encoding="utf-8") as f:
+        f.write(
+            json.dumps({"key": key, "result": result.model_dump(mode="json")}, ensure_ascii=False)
+            + "\n"
+        )
+
+
 async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedRequest]:
-    # Free tier Gemini має ліміт запитів на хвилину, тому не пускаємо всі
-    # запити одночасно — семафор дешевший за розгрібання 429.
+    cached = load_cache()
+    hits = sum(1 for row in rows if cache_key(row) in cached)
+    if hits:
+        print(f"  {hits} з {len(rows)} беремо з кешу (output/cache.jsonl)")
+
+    # Ліміт RPM тримає llm_client; семафор обмежує кількість одночасних
+    # з'єднань, щоб на великому файлі не створити 10 000 корутин з сокетами.
     sem = asyncio.Semaphore(concurrency)
     done = 0
 
     async def one(row: dict) -> ClassifiedRequest:
         nonlocal done
+        key = cache_key(row)
+        if key in cached:
+            done += 1
+            return cached[key]
+
         async with sem:
             result = await classify_request(row)
         done += 1
+        if result.processing_status is ProcessingStatus.OK:
+            append_cache(key, result)
         mark = "!" if result.processing_status is ProcessingStatus.FALLBACK else "."
         print(f"  [{done}/{len(rows)}] {result.id} {mark} {result.category.value}")
         return result
@@ -55,10 +104,13 @@ async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedReq
     return list(await asyncio.gather(*(one(row) for row in rows)))
 
 
-async def run(input_csv: Path, limit: int | None, concurrency: int) -> None:
+async def run(input_csv: Path, limit: int | None, concurrency: int, no_cache: bool) -> None:
     rows = load_requests(input_csv)
     if limit:
         rows = rows[:limit]
+    OUTPUT_DIR.mkdir(exist_ok=True)
+    if no_cache and CACHE_FILE.exists():
+        CACHE_FILE.unlink()
     print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
 
     results = await classify_all(rows, concurrency)
@@ -66,7 +118,6 @@ async def run(input_csv: Path, limit: int | None, concurrency: int) -> None:
     print("Шукаю дублікати...")
     await link_duplicates(results)
 
-    OUTPUT_DIR.mkdir(exist_ok=True)
     payload = [r.model_dump(mode="json") for r in results]
     (OUTPUT_DIR / "output.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -75,6 +126,12 @@ async def run(input_csv: Path, limit: int | None, concurrency: int) -> None:
     (OUTPUT_DIR / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
+    if results and failed == len(results):
+        # Коли падають геть усі рядки — це не «модель сьогодні не в гуморі»,
+        # а майже завжди конфіг: не той ключ, недоступна модель, вичерпана квота.
+        first = next(r.error for r in results)
+        print(f"\n!! Жоден запит не класифіковано. Перша помилка:\n   {first}\n"
+              f"   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env.")
     print(
         f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.\n"
         f"Токени: {usage['prompt']} вхідних + {usage['output']} вихідних "
@@ -96,8 +153,11 @@ def main() -> None:
         default=int(os.getenv("CONCURRENCY", "5")),
         help="скільки запитів до LLM одночасно",
     )
+    parser.add_argument(
+        "--no-cache", action="store_true", help="почати з нуля, ігноруючи output/cache.jsonl"
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.input, args.limit, args.concurrency))
+    asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache))
 
 
 if __name__ == "__main__":
