@@ -1,9 +1,12 @@
 """Запити до Gemini через справжній SDK. Замість сервера Google відповідає локальна заглушка."""
 
 import asyncio
+import csv
 import json
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -104,16 +107,48 @@ def test_quota_server_error_and_cut_answer_are_retried(gemini, first):
     assert len(gemini.requests) == 2
 
 
-@pytest.mark.parametrize("error", [
+WRONG_SETUP = [
     gemini_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key."),
+    gemini_error(400, "FAILED_PRECONDITION", "Please enable billing on your project"),
+    gemini_error(401, "UNAUTHENTICATED", "missing or expired"),
+    gemini_error(402, "PAYMENT_REQUIRED", "credit balance is depleted"),
+    gemini_error(403, "PERMISSION_DENIED", "Your project has been denied access"),
     gemini_error(404, "NOT_FOUND", "models/none is not found"),
-])
-def test_wrong_key_or_model_is_not_retried(gemini, error):
+]
+
+
+@pytest.mark.parametrize("error", WRONG_SETUP, ids=lambda e: f"{e[0]}-{e[1]['error']['status']}")
+def test_wrong_key_or_model_stops_the_run_at_the_first_refusal(gemini, monkeypatch, capsys, error):
     gemini.answer = lambda _: error
-    result = classify()
-    assert len(gemini.requests) == 1
-    assert result.processing_status is ProcessingStatus.FALLBACK
-    assert error[1]["error"]["message"] in result.error
+    main.OUTPUT_DIR.mkdir()
+    (main.OUTPUT_DIR / "output.json").write_text("попередній результат", "utf-8")
+    monkeypatch.setattr(sys, "argv", ["main.py", "--concurrency", "1"])
+    with pytest.raises(SystemExit) as stop:
+        main.main()
+    assert len(gemini.requests) == 1  # без повтору і без решти 17 повідомлень
+    assert error[1]["error"]["message"] in stop.value.code and "GEMINI_MODEL=gemini-3.6-flash" in stop.value.code
+    assert written("output.json") == "попередній результат"
+
+
+def test_key_refused_after_the_messages_stops_before_writing(gemini):
+    gemini.answer = lambda body: WRONG_SETUP[0] if is_dedup(body) else replay(body)
+    with pytest.raises(llm_client.SetupError):
+        run()
+    assert len(gemini.requests) == 19
+    assert not (main.OUTPUT_DIR / "output.json").exists()
+
+    gemini.answer = replay
+    run()
+    assert len(gemini.requests) == 19 + 1  # відповіді про повідомлення лишилися в кеші
+
+
+def test_refusal_of_one_message_is_not_retried_and_does_not_stop_the_run(gemini, capsys):
+    refusal = gemini_error(400, "INVALID_ARGUMENT", "The input is too long")
+    gemini.answer = lambda body: refusal if "Запит #REQ-002" in prompt_of(body) else replay(body)
+    run(limit=3)
+    assert len(gemini.requests) == 3 + 1
+    assert [r["processing_status"] for r in json.loads(written("output.json"))] == ["ok", "fallback", "ok"]
+    assert re.search(r"REQ-002 ! .*The input is too long", capsys.readouterr().out)  # причину видно одразу
 
 
 def test_blocked_answer_becomes_a_visible_fallback(gemini):
@@ -160,11 +195,54 @@ def test_failed_request_stays_in_the_output_and_is_tried_again_next_time(gemini)
     assert (main.OUTPUT_DIR / "output.json").read_text("utf-8") == (SAVED / "output.json").read_text("utf-8")
 
 
+def test_corrected_channel_and_time_reach_the_output(gemini, tmp_path):
+    gemini.answer = lambda body: gemini_ok({"groups": []} if is_dedup(body) else ANALYSIS)
+    own = tmp_path / "my.csv"
+    for channel, timestamp in [("Slack", "2026-01-01"), ("Email", "2026-02-02")]:
+        own.write_text(f"id,channel,timestamp,raw_text\nA1,{channel},{timestamp},треба звіт\n", "utf-8")
+        run(input_csv=own)
+        [row] = csv.DictReader(written("report.csv").removeprefix("\ufeff").splitlines())
+        assert (row["channel"], row["timestamp"]) == (channel, timestamp)
+        assert f"канал: {channel}, час: {timestamp}" in prompt_of([r["body"] for r in gemini.requests if not is_dedup(r["body"])][-1])
+
+
+def test_failed_messages_are_left_out_of_the_search_for_duplicates(gemini):
+    def answer(body):
+        failed = re.search(r"Запит #REQ-00[23] ", prompt_of(body))
+        return gemini_error(503, "UNAVAILABLE", "overloaded") if failed else replay(body)
+
+    gemini.answer = answer
+    run(limit=4)
+    [search] = [prompt_of(r["body"]) for r in gemini.requests if is_dedup(r["body"])]
+    assert re.findall(r"^(REQ-\d+): ", search, re.M) == ["REQ-001", "REQ-004"]
+    assert "не вдалось класифікувати" not in search
+
+
+def test_concurrency_from_the_environment_limits_parallel_requests(gemini, monkeypatch):
+    lock, active, peak = threading.Lock(), 0, 0
+
+    def answer(body):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.2)
+        with lock:
+            active -= 1
+        return replay(body)
+
+    gemini.answer = answer
+    monkeypatch.setenv("CONCURRENCY", "2")
+    monkeypatch.setattr(sys, "argv", ["main.py", "--limit", "6"])
+    main.main()
+    assert peak == 2
+
+
 def test_run_that_failed_completely_keeps_the_previous_files(gemini):
-    gemini.answer = lambda _: gemini_error(400, "INVALID_ARGUMENT", "API key not valid.")
+    gemini.answer = lambda _: gemini_error(429, "RESOURCE_EXHAUSTED", "You exceeded your current quota")
     main.OUTPUT_DIR.mkdir()
     (main.OUTPUT_DIR / "output.json").write_text("попередній результат", "utf-8")
-    with pytest.raises(RuntimeError, match="API key not valid"):
+    with pytest.raises(RuntimeError, match="You exceeded your current quota"):
         run()
     assert (main.OUTPUT_DIR / "output.json").read_text("utf-8") == "попередній результат"
 

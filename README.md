@@ -7,7 +7,7 @@
 
 Reads a CSV of free-form messages, as people write them in Slack, Telegram and email, and gives each one a category, a department, a priority and a list of actions. It is for an internal team that gets requests from everyone else and has to decide what to do first. A Gemini model reads the messages, the code checks its answers.
 
-This is a test assignment for an AI Engineer position. The messages, the prompt, the reports and the comments in the code are in Ukrainian. Without a key it runs as a demo, where simple keyword rules stand in for the model.
+This is a test assignment for an AI Engineer position. The messages, the prompt, the reports and the comments in the code are in Ukrainian. With `--demo` it runs without a key, and simple keyword rules stand in for the model.
 
 | Same as my label | Gemini, saved run | Demo rules | One label for all |
 |---|---|---|---|
@@ -84,10 +84,11 @@ Some fields need a word of explanation:
 
 ## When the model is wrong
 
-- **The answer has a wrong shape.** Gemini gets the schema with the request, and Pydantic checks the answer again. After a cut-off or empty answer, a used-up quota or a server error the request is repeated, up to three attempts in total, with growing pauses. A wrong key or an unknown model fails at once.
-- **The message still fails.** It stays in the output with the status `fallback`, the error and a note that a person has to read it. The next run tries it again.
+- **The answer has a wrong shape.** Gemini gets the schema with the request, and Pydantic checks the answer again. After a cut-off or empty answer, a used-up quota or a server error the request is repeated, up to three attempts in total, with growing pauses.
+- **Google refuses the key or the model.** Every other message would fail the same way, so the run stops at the first refusal, shows the reason and keeps the files of the previous run.
+- **One message still fails.** It stays in the output with the status `fallback`, the error and a note that a person has to read it. The search for duplicates leaves it out. The next run tries it again.
 - **The search for duplicates fails.** It gets the same three attempts. After that the tickets are saved without links between them, and the report says that the search did not finish. The next run repeats only this step.
-- **Everything fails.** The program stops with the reason and keeps the files of the previous run.
+- **Every message fails**, for example because the quota is used up. The program stops with the reason and keeps the files of the previous run.
 - **The model is not sure.** Answers with a confidence under 0.6 get their own section in the report. In the saved run these were "guys, need a bot" and "we would like some table".
 - **The answer contradicts itself.** Rules look for a vague message without questions, a clear one without actions, an out-of-scope one with high priority, a deadline with low priority, and duplicates in different categories. In the saved run they found that "not urgent" was stored as a deadline. The prompt was corrected after that. They also flagged `REQ-001` and `REQ-013`, two duplicates in different categories. My labels have the same split, so the first table counts both as correct.
 
@@ -107,7 +108,7 @@ The numbers are not accuracy on new messages, for three reasons:
 
 The set is useful for one thing: it shows when a change of the prompt breaks what worked before.
 
-**Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
+**Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The saved files do not name the model, the old README in Ukrainian does: `git show aaaee8f:README.md`. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
 
 **The messages.** The 18 messages in `input_requests.csv` are the sample for this assignment. They contain one first name, no surnames or contacts, and one link, to `example.com`. One message named a real company. That name is replaced with "our company" in the input and in the saved answers, the model saw the original.
 
@@ -138,7 +139,7 @@ python main.py
 python evaluate.py
 ```
 
-This writes over the saved run in `output`. `git checkout output` brings it back. A full run is 19 calls, or more if some have to be repeated. Finished answers are kept in two cache files in `output`, so a second run does not pay for them again.
+This writes over the saved run in `output`. `git checkout output` brings it back. A full run is 19 calls, or more if some have to be repeated. Finished answers are kept in two cache files in `output`, so a second run does not pay for them again. If you change the text, the channel or the time of a message, the model is asked about it again.
 
 | Option | What it does |
 |---|---|
@@ -172,7 +173,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a wrong key, a cut-off answer, a failed search for duplicates, the options above, broken input files, the demo, the numbers in the first table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
+The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the numbers in the first table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
 
 What was checked and how:
 
@@ -185,7 +186,7 @@ What was checked and how:
 
 - It does not read Slack, Telegram or email. The input is a CSV file, the channel is a column in it.
 - Repeated runs were not compared, so it is not known how often the model changes its mind.
-- The cost of a run is not known. The notes on the saved run left out thinking tokens, which are paid as output. The code counts them now.
+- The cost of a run is not known. The old README (`git show aaaee8f:README.md`) gives 25,394 input and 3,571 output tokens for the saved run, without the thinking tokens, which are paid as output. The code counts them now.
 - A message with two tasks, like `REQ-010`, stays one ticket with a longer list of actions.
 - Duplicates are searched in groups of 150 messages. A pair that falls into two groups is not found.
 - Nobody tested what happens when a message tries to give orders to the model. The schema limits the fields, not the text in them.

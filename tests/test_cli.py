@@ -88,7 +88,8 @@ def test_evaluation_of_the_demo_says_that_it_is_not_the_model(project):
 def test_own_file_with_an_unusual_name(project):
     name = "мої запити & інше.csv"
     (project / name).write_text(
-        'id,raw_text\n1,"Зламався експорт, терміново"\n2,\n3,у нас багато роботи й нова робота\n', "utf-8")
+        'id,raw_text\n1,"Зламався експорт, терміново"\n2,\n3,у нас багато роботи й нова робота\n',
+        "utf-8-sig")  # з BOM, як зберігає Excel; input_requests.csv записано без нього
     code, out = cli(project, "main.py", "--demo", "--input", name)
     assert code == 0, out
     first, empty, third = json.loads((project / "output/demo/output.json").read_text("utf-8"))

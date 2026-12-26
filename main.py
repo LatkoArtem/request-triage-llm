@@ -64,11 +64,13 @@ def load_requests(path: Path) -> list[dict]:
 
 def cache_key(row: dict) -> str:
     """
-    Ключ рахується від тексту, а не від id: якщо запит переписали, це вже
-    інший запит. Модель і версія промпту теж входять — інакше після заміни
-    моделі прогін мовчки віддасть старі класифікації.
+    У ключі все, від чого залежить запис: кожне поле рядка, яке йде в промпт
+    і у вивід. Змінили текст, канал чи час — це вже інший запит. Модель і версія
+    промпту теж входять — інакше після заміни моделі прогін мовчки віддасть
+    старі класифікації.
     """
-    raw = f"{PROMPT_VERSION}|{MODEL}|{row['id']}|{row.get('raw_text', '')}"
+    fields = [row.get(name, "") for name in ("id", "channel", "timestamp", "raw_text")]
+    raw = json.dumps([PROMPT_VERSION, MODEL, *fields], ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -109,6 +111,9 @@ async def dedup_groups(results: list[ClassifiedRequest], no_cache: bool = False)
     і псував раніше отриманий output.json. Зберігаємо лише повний результат,
     зокрема порожній: частковий назавжди сховав би пари з чанка, що впав.
     """
+    # Fallback'и не порівнюємо: замість summary в них однакова заглушка,
+    # і два збої виглядали б для моделі як два однакові запити.
+    results = [r for r in results if r.processing_status is ProcessingStatus.OK]
     listing = "\n".join(f"{r.id}: {r.short_summary}" for r in results)
     key = hashlib.sha1(f"{PROMPT_VERSION}|{MODEL}|{listing}".encode("utf-8")).hexdigest()
 
@@ -156,8 +161,8 @@ async def classify_all(rows: list[dict], concurrency: int, no_cache: bool = Fals
         done += 1
         if result.processing_status is ProcessingStatus.OK:
             append_cache(key, result)
-        mark = "!" if result.processing_status is ProcessingStatus.FALLBACK else "."
-        print(f"  [{done}/{len(rows)}] {result.id} {mark} {result.category.value}")
+        outcome = f". {result.category.value}" if result.processing_status is ProcessingStatus.OK else f"! {result.error}"
+        print(f"  [{done}/{len(rows)}] {result.id} {outcome}")
         return result
 
     # gather зберігає порядок вхідних задач, тому вивід іде в порядку CSV,
@@ -191,12 +196,12 @@ async def run(
         print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
         results = await classify_all(rows, concurrency, no_cache)
         if all(r.processing_status is ProcessingStatus.FALLBACK for r in results):
-            # Коли падають геть усі рядки — це не «модель сьогодні не в гуморі»,
-            # а майже завжди конфіг: не той ключ, недоступна модель, вичерпана квота.
+            # Хибний ключ чи модель сюди не доходять, їх зупиняє SetupError. Коли все одно
+            # падають геть усі рядки, це майже завжди вичерпана квота або мережа.
             # Файли не чіпаємо, щоб не затерти результат попереднього прогону.
             raise RuntimeError(
                 f"Жоден запит не класифіковано, файли в {out} не змінено. Перша помилка:\n"
-                f"   {results[0].error}\n   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env."
+                f"   {results[0].error}\n   Перевір мережу, квоту ключа і RPM у .env."
             )
         print("Шукаю дублікати...")
         groups, complete = await dedup_groups(results, no_cache)

@@ -93,6 +93,11 @@ def test_report_aggregates():
     assert "ProcessingStatus" not in build_csv(results)  # enum'и мають бути значеннями
 
 
+def test_confidence_under_the_limit_from_the_readme_gets_a_section():
+    section = build_report([make(id="A", confidence=0.59), make(id="B", confidence=0.6)]).split("## Низька впевненість")[1]
+    assert section.startswith(" моделі (1)") and "**A** (0.59)" in section and "**B**" not in section
+
+
 def test_duplicate_section():
     results = [
         make(id="A", related_request_ids=["B"]),
@@ -195,11 +200,12 @@ def test_json_output_can_be_read_back():
     assert restored == original
 
 
-def test_cache_key_reacts_to_text_and_model(monkeypatch):
+def test_cache_key_reacts_to_every_field_and_model(monkeypatch):
     base = dict(ROW)
     key = main.cache_key(base)
     assert main.cache_key(dict(base)) == key                       # стабільний
-    assert main.cache_key({**base, "raw_text": "інше"}) != key      # текст переписали
+    for field in base:                                             # виправили будь-яке поле
+        assert main.cache_key({**base, field: "інше"}) != key, field
     monkeypatch.setattr(main, "MODEL", "gemini-інша")
     assert main.cache_key(base) != key                             # модель змінили
 

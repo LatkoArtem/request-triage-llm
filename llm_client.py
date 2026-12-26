@@ -5,11 +5,12 @@
 - schema-constrained generation (response_schema): API сам відхиляє відповідь
   неправильної форми, тому нам не треба вигрібати JSON регулярками;
 - до трьох спроб із backoff, якщо квоту вичерпано (429), впала мережа або
-  сервер, чи pydantic не прийняв відповідь. Решта 4xx (хибний ключ, немає
-  такої моделі) повтором не лікується, тому спроба одна;
+  сервер, чи pydantic не прийняв відповідь. Решта 4xx повтором не лікується,
+  тому спроба одна;
 - після цього — fallback-запис, а не виняток: один поганий рядок не має
-  валити весь батч. Пошук дублікатів повторюється так само, а його остаточний
-  збій видно у звіті.
+  валити весь батч. Виняток лише SetupError: з хибним ключем чи моделлю впаде
+  кожен рядок, тому прогін зупиняється на першому. Пошук дублікатів
+  повторюється так само, а його остаточний збій видно у звіті.
 """
 
 import asyncio
@@ -202,6 +203,19 @@ def _is_permanent(exc: Exception) -> bool:
     return isinstance(exc, errors.ClientError) and exc.code not in (408, 429)
 
 
+class SetupError(RuntimeError):
+    """Google відхилив ключ, доступ, оплату чи модель. Наступні запити впадуть так само."""
+
+
+def _is_setup_error(exc: Exception) -> bool:
+    # Коди: https://aistudio.google.com/docs/api-errors. Хибний ключ приходить і як 401,
+    # і як 400 «API key not valid», а звичайний 400 стосується лише одного запиту.
+    if not isinstance(exc, errors.ClientError):
+        return False
+    text = str(exc).lower()
+    return exc.code in (401, 402, 403, 404) or "api key" in text or "failed_precondition" in text
+
+
 async def _generate(prompt: str, config: types.GenerateContentConfig = _CONFIG) -> BaseModel:
     """Один виклик моделі. Повертає об'єкт класу config.response_schema."""
     await limiter.acquire()
@@ -221,11 +235,16 @@ async def _generate(prompt: str, config: types.GenerateContentConfig = _CONFIG) 
 
 
 async def _with_retries(*args) -> BaseModel:
-    """_generate до трьох разів. Якщо не вийшло, кидає останню помилку."""
+    """_generate до трьох разів. Якщо не вийшло, кидає останню помилку або SetupError."""
     for attempt in range(MAX_ATTEMPTS):
         try:
             return await _generate(*args)
         except Exception as e:  # мережа, rate limit, safety-блок, невалідна структура
+            if _is_setup_error(e):
+                raise SetupError(
+                    "Gemini не приймає ключ або модель, прогін зупинено. Файли попереднього прогону не змінено.\n"
+                    f"   {e}\n   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env."
+                ) from e
             if _is_permanent(e) or attempt == MAX_ATTEMPTS - 1:
                 raise
         # Експоненційний backoff + джитер: під час 429 усі задачі інакше
@@ -234,7 +253,7 @@ async def _with_retries(*args) -> BaseModel:
 
 
 async def classify_request(row: dict) -> ClassifiedRequest:
-    """Класифікує один рядок CSV. Ніколи не кидає виняток — у гіршому разі fallback."""
+    """Класифікує один рядок CSV. Кидає лише SetupError, решта збоїв стає fallback-записом."""
     prompt = USER_TEMPLATE.format(
         request_id=row["id"],
         channel=row.get("channel", "?"),
@@ -254,6 +273,8 @@ async def classify_request(row: dict) -> ClassifiedRequest:
             timestamp=row.get("timestamp", ""),
             raw_text=row.get("raw_text", ""),
         )
+    except SetupError:
+        raise
     except ValidationError as e:
         return fallback_request(row, f"невалідна структура: {e.errors()[0]['msg'] if e.errors() else e}")
     except Exception as e:
@@ -316,7 +337,8 @@ async def find_duplicate_groups(results: list[ClassifiedRequest]) -> tuple[list[
     приходять близько в часі, а отже і в сусідніх рядках CSV.
 
     Помилка на цьому кроці не критична: основний результат уже є, тому після
-    трьох спроб пропускаємо чанк і йдемо далі, а не валимо прогін.
+    трьох спроб пропускаємо чанк і йдемо далі, а не валимо прогін. SetupError
+    зупиняє його й тут: готові відповіді вже в кеші, а старі файли цілі.
     """
     chunks = [results[i : i + _DEDUP_CHUNK] for i in range(0, len(results), _DEDUP_CHUNK)]
     outcomes = await asyncio.gather(
@@ -325,6 +347,8 @@ async def find_duplicate_groups(results: list[ClassifiedRequest]) -> tuple[list[
 
     groups = []
     for outcome in outcomes:
+        if isinstance(outcome, SetupError):
+            raise outcome
         if isinstance(outcome, BaseException):
             print(f"  ! чанк дедуплікації пропущено: {type(outcome).__name__}: {outcome}")
             continue
