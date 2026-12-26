@@ -55,6 +55,8 @@ Part of the saved answer in `output/output.json`: a report for the finance depar
 
 Each message is one call to the model. One more call then reads all the summaries and finds people who ask for the same thing. `REQ-013` wants the same Google Ads report as `REQ-001`, and no single message shows that.
 
+The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
+
 ## What comes out
 
 | File | What is in it |
@@ -76,7 +78,7 @@ Some fields need a word of explanation:
 
 ## When the model is wrong
 
-- **The answer has a wrong shape.** Gemini gets the schema with the request, and Pydantic checks the answer again. A cut or empty answer, a used up quota and a server error are tried up to three times with growing pauses. A wrong key or an unknown model fails at once.
+- **The answer has a wrong shape.** Gemini gets the schema with the request, and Pydantic checks the answer again. A cut or empty answer, a used-up quota and a server error are tried up to three times with growing pauses. A wrong key or an unknown model fails at once.
 - **The message still fails.** It stays in the output with the status `fallback`, the error and a note that a person has to read it. The next run tries it again.
 - **Everything fails.** The program stops with the reason and keeps the files of the previous run.
 - **The model is not sure.** Answers with a confidence under 0.6 get their own section in the report. In the saved run these were "guys, need a bot" and "we would like some table".
@@ -167,12 +169,12 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used up quota, a wrong key, a cut answer, broken input files, the demo, the numbers in the first table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
+The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a wrong key, a cut answer, broken input files, the demo, the numbers in the first table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
 
 What was checked and how:
 
 - The demo and the evaluation: on a clean copy, in Docker and in the tests.
-- Requests to Gemini, Google Sheets and Telegram: for this version only against stub servers in the tests.
+- Requests to Gemini, Google Sheets and Telegram: for this version only against stubs in the tests.
 - With the real services: only the version of August 2026. The saved run and the pictures of the sheet and the digest come from it.
 
 ## What it does not do yet
@@ -180,6 +182,6 @@ What was checked and how:
 - It does not read Slack, Telegram or email. The input is a CSV file, the channel is a column in it.
 - Repeated runs were not compared, so it is not known how often the model changes its mind.
 - The cost of a run is not known. The notes on the saved run left out thinking tokens, which are paid as output. The code counts them now.
-- A message with two tasks, like `REQ-010`, stays one ticket with two actions.
+- A message with two tasks, like `REQ-010`, stays one ticket with a longer list of actions.
 - Duplicates are searched in groups of 150 messages. A pair that falls into two groups is not found.
 - Nobody tested what happens when a message tries to give orders to the model. The schema limits the fields, not the text in them.
