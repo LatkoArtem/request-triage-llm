@@ -108,7 +108,7 @@ The numbers are not accuracy on new messages, for three reasons:
 
 The set is useful for one thing: it shows when a change of the prompt breaks what worked before.
 
-**Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The saved files do not name the model, the old README in Ukrainian does: `git show aaaee8f:README.md`. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
+**Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The answers themselves do not name the model, so [`output/README.md`](output/README.md) keeps these facts next to them. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
 
 **The messages.** The 18 messages in `input_requests.csv` are the sample for this assignment. They contain one first name, no surnames or contacts, and one link, to `example.com`. One message named a real company. That name is replaced with "our company" in the input and in the saved answers, the model saw the original.
 
@@ -146,7 +146,9 @@ This writes over the saved run in `output`. `git checkout output` brings it back
 | `--input my.csv` | reads your own file: UTF-8, commas, columns `id` and `raw_text`, optional `channel` and `timestamp` |
 | `--limit 3` | only the first three messages |
 | `--only REQ-002,REQ-017` | only these messages |
-| `--no-cache` | asks the model again about the chosen messages, saved answers about the others stay |
+| `--no-cache` | asks the model again about the chosen messages, the cache keeps its answers about the others |
+
+The files in `output` and the Google Sheet hold only the messages of the last run with the model. After `--limit` or `--only`, run `python main.py` without options to get all of them again. It asks the model only about messages that are not in the cache.
 
 `.env.example` explains the other variables: `GEMINI_MODEL`, `CONCURRENCY`, `RPM`, and the settings of Google Sheets and Telegram. Both stay off until you fill them in. Every run with the model clears the first sheet of the spreadsheet before it writes.
 
@@ -186,7 +188,7 @@ What was checked and how:
 
 - It does not read Slack, Telegram or email. The input is a CSV file, the channel is a column in it.
 - Repeated runs were not compared, so it is not known how often the model changes its mind.
-- The cost of a run is not known. The old README (`git show aaaee8f:README.md`) gives 25,394 input and 3,571 output tokens for the saved run, without the thinking tokens, which are paid as output. The code counts them now.
+- The cost of a run is not known. The saved run took 25,394 input and 3,571 output tokens ([`output/README.md`](output/README.md)), without the thinking tokens, which are paid as output. The code counts them now.
 - A message with two tasks, like `REQ-010`, stays one ticket with a longer list of actions.
 - Duplicates are searched in groups of 150 messages. A pair that falls into two groups is not found.
 - Nobody tested what happens when a message tries to give orders to the model. The schema limits the fields, not the text in them.
