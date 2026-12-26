@@ -5,7 +5,7 @@
 `ClassifiedRequest` додає зверху поля, які LLM не бачить і не вигадує:
 початковий id/channel/timestamp/raw_text та службовий статус обробки.
 
-Обґрунтування кожного нестандартного поля — у README, секція "Схема даних".
+Навіщо кожне поле — у README, розділ "What comes out".
 """
 
 from enum import Enum
@@ -58,6 +58,7 @@ class Language(str, Enum):
 class ProcessingStatus(str, Enum):
     OK = "ok"
     FALLBACK = "fallback"
+    DEMO = "demo"  # заповнили правила з demo.py, а не модель
 
 
 class RequestAnalysis(BaseModel):

@@ -5,6 +5,7 @@
 
     python main.py
     python main.py --limit 3 --concurrency 2
+    python main.py --demo      # без ключа: прості правила замість моделі
 """
 
 import argparse
@@ -13,10 +14,12 @@ import csv
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+import demo
 from integrations import send_telegram_digest, write_to_sheet
 from llm_client import (
     MODEL,
@@ -24,6 +27,7 @@ from llm_client import (
     apply_duplicate_groups,
     classify_request,
     find_duplicate_groups,
+    get_client,
     usage,
 )
 from report import build_csv, build_report
@@ -38,10 +42,23 @@ DEDUP_CACHE_FILE = OUTPUT_DIR / "dedup_cache.json"
 
 def load_requests(path: Path) -> list[dict]:
     with path.open(encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
-    missing = [r for r in rows if not r.get("id")]
-    if missing:
-        raise ValueError(f"У {path} є рядки без id — файл побитий")
+        reader = csv.DictReader(f, restval="")
+        rows = list(reader)
+    absent = {"id", "raw_text"} - set(reader.fieldnames or [])
+    if absent:
+        raise ValueError(f"У {path} немає колонок: {', '.join(sorted(absent))}. Роздільник має бути комою.")
+    if not rows:
+        raise ValueError(f"У {path} немає жодного запиту")
+    seen = set()
+    for r in rows:
+        if not r["id"]:
+            raise ValueError(f"У {path} є рядки без id — файл побитий")
+        if r["id"] in seen:
+            raise ValueError(f"У {path} id {r['id']} повторюється")
+        if None in r:
+            # Зайві клітинки: кома в тексті без лапок. Мовчки ми б втратили кінець повідомлення.
+            raise ValueError(f"У {path} рядок {r['id']} має зайві колонки — візьми raw_text у лапки")
+        seen.add(r["id"])
     return rows
 
 
@@ -121,7 +138,7 @@ async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedReq
 
     # Ліміт RPM тримає llm_client; семафор обмежує кількість одночасних
     # з'єднань, щоб на великому файлі не створити 10 000 корутин з сокетами.
-    sem = asyncio.Semaphore(concurrency)
+    sem = asyncio.Semaphore(max(1, concurrency))
     done = 0
 
     async def one(row: dict) -> ClassifiedRequest:
@@ -145,50 +162,70 @@ async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedReq
     return list(await asyncio.gather(*(one(row) for row in rows)))
 
 
-async def run(input_csv: Path, limit: int | None, concurrency: int, no_cache: bool, only: str | None) -> None:
+async def run(
+    input_csv: Path, limit: int | None, concurrency: int, no_cache: bool, only: str | None, demo_mode: bool = False
+) -> None:
     rows = load_requests(input_csv)
     if only:
-        wanted = {i.strip() for i in only.split(",")}
+        wanted = {i.strip() for i in only.split(",") if i.strip()}
         rows = [r for r in rows if r["id"] in wanted]
+        unknown = wanted - {r["id"] for r in rows}
+        if unknown or not rows:
+            raise ValueError(f"У {input_csv} немає id: {', '.join(sorted(unknown)) or only}")
     if limit:
         rows = rows[:limit]
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    if no_cache:
-        CACHE_FILE.unlink(missing_ok=True)
-        DEDUP_CACHE_FILE.unlink(missing_ok=True)
-    print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
 
-    results = await classify_all(rows, concurrency)
+    # Демо пише в окрему папку, щоб не затерти результат справжньої моделі.
+    out = OUTPUT_DIR / "demo" if demo_mode else OUTPUT_DIR
+    out.mkdir(parents=True, exist_ok=True)
+    if demo_mode:
+        print(f"ДЕМО: {len(rows)} запитів розбирають прості правила з demo.py, а не модель.")
+        results = [demo.classify(row) for row in rows]
+        groups = demo.duplicate_groups(results)
+        source = "Демо: поля заповнили прості правила з `demo.py`, а не мовна модель."
+    else:
+        get_client()  # без ключа зупиняємось тут, до запису файлів
+        if no_cache:
+            CACHE_FILE.unlink(missing_ok=True)
+            DEDUP_CACHE_FILE.unlink(missing_ok=True)
+        print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
+        results = await classify_all(rows, concurrency)
+        if all(r.processing_status is ProcessingStatus.FALLBACK for r in results):
+            # Коли падають геть усі рядки — це не «модель сьогодні не в гуморі»,
+            # а майже завжди конфіг: не той ключ, недоступна модель, вичерпана квота.
+            # Файли не чіпаємо, щоб не затерти результат попереднього прогону.
+            raise RuntimeError(
+                f"Жоден запит не класифіковано, файли в {out} не змінено. Перша помилка:\n"
+                f"   {results[0].error}\n   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env."
+            )
+        print("Шукаю дублікати...")
+        groups = await dedup_groups(results)
+        source = f"Модель: `{MODEL}`, промпт {PROMPT_VERSION}."
 
-    print("Шукаю дублікати...")
-    apply_duplicate_groups(results, await dedup_groups(results))
-
+    apply_duplicate_groups(results, groups)
     payload = [r.model_dump(mode="json") for r in results]
-    (OUTPUT_DIR / "output.json").write_text(
+    (out / "output.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    (OUTPUT_DIR / "report.md").write_text(build_report(results), encoding="utf-8")
-    (OUTPUT_DIR / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
+    (out / "report.md").write_text(build_report(results, source), encoding="utf-8")
+    (out / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
-    if results and failed == len(results):
-        # Коли падають геть усі рядки — це не «модель сьогодні не в гуморі»,
-        # а майже завжди конфіг: не той ключ, недоступна модель, вичерпана квота.
-        first = next(r.error for r in results)
-        print(f"\n!! Жоден запит не класифіковано. Перша помилка:\n   {first}\n"
-              f"   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env.")
-    print(
-        f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.\n"
-        f"Токени: {usage['prompt']} вхідних + {usage['output']} вихідних "
-        f"за {usage['calls']} викликів.\n"
-        f"Файли: {OUTPUT_DIR}/output.json, report.md, report.csv"
-    )
+    print(f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.")
+    if not demo_mode:
+        print(f"Токени: {usage['prompt']} вхідних + {usage['output']} вихідних за {usage['calls']} викликів.")
+    print(f"Файли: {out.as_posix()}/output.json, report.md, report.csv")
 
+    if demo_mode:
+        return  # правила не мають права переписати справжню таблицю чи писати в чат
     write_to_sheet(results)
     send_telegram_digest(results)
 
 
 def main() -> None:
+    # Windows без цього пише в канал чи файл своїм кодуванням, і кирилиця псується.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Тріаж вхідних запитів до AI-юніту")
     parser.add_argument("--input", type=Path, default=Path("input_requests.csv"))
     parser.add_argument("--limit", type=int, default=None, help="обробити лише перші N рядків")
@@ -204,8 +241,14 @@ def main() -> None:
     parser.add_argument(
         "--only", help="обробити лише вказані id через кому, напр. REQ-002,REQ-017"
     )
+    parser.add_argument(
+        "--demo", action="store_true", help="без ключа: прості правила замість моделі, результат в output/demo"
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache, args.only))
+    try:
+        asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache, args.only, args.demo))
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit(f"Помилка: {e}")
 
 
 if __name__ == "__main__":

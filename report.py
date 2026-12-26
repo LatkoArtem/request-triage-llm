@@ -66,11 +66,16 @@ def _counts(results: list[ClassifiedRequest], key) -> list[tuple[str, int]]:
     return sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
 
 
-def build_report(results: list[ClassifiedRequest]) -> str:
+def build_report(results: list[ClassifiedRequest], source: str = "") -> str:
+    """source — рядок про те, хто заповнив поля: яка модель і промпт чи демо-правила."""
     total = len(results)
     lines = [
         "# Звіт по тріажу запитів",
         "",
+    ]
+    if source:
+        lines += [f"> {source}", ""]
+    lines += [
         f"Усього запитів: **{total}**",
         "",
         "## За категоріями",
@@ -134,7 +139,7 @@ def build_report(results: list[ClassifiedRequest]) -> str:
     for rid, problem in contradictions:
         lines.append(f"- **{rid}** — {problem}")
 
-    low_conf = [r for r in results if r.confidence < 0.6 and r.processing_status is ProcessingStatus.OK]
+    low_conf = [r for r in results if r.confidence < 0.6 and r.processing_status is not ProcessingStatus.FALLBACK]
     if low_conf:
         lines += ["", f"## Низька впевненість моделі ({len(low_conf)})", ""]
         for r in sorted(low_conf, key=lambda r: r.confidence):

@@ -5,6 +5,7 @@ credentials.json
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 .venv/
 venv/
 *.egg-info/
@@ -17,6 +18,7 @@ venv/
 
 output/cache.jsonl
 output/dedup_cache.json
+output/demo/
 
 # output/ навмисно НЕ ігнорується: результат прогону на input_requests.csv
 # закомічений, щоб його було видно без запуску з ключем.
