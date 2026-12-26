@@ -4,9 +4,9 @@
 Ключові рішення:
 - schema-constrained generation (response_schema): API сам відхиляє відповідь
   неправильної форми, тому нам не треба вигрібати JSON регулярками;
-- temperature=0: класифікація — не творча задача, недетермінізм тут шкодить;
-- ретраї з backoff на транзієнтні помилки (429 на free tier — це норма),
-  і один повторний прохід, якщо pydantic усе ж не прийняв відповідь;
+- до трьох спроб із backoff, якщо квоту вичерпано (429), впала мережа або
+  сервер, чи pydantic не прийняв відповідь. Решта 4xx (хибний ключ, немає
+  такої моделі) повтором не лікується, тому спроба одна;
 - після цього — fallback-запис, а не виняток: один поганий рядок не має
   валити весь батч.
 """
@@ -19,7 +19,7 @@ from collections import deque
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 from schema import ClassifiedRequest, RequestAnalysis, fallback_request
@@ -56,7 +56,8 @@ def get_client() -> genai.Client:
         if not api_key:
             raise RuntimeError(
                 "GEMINI_API_KEY не заданий. Ключ береться в Google AI Studio "
-                "і вписується у файл .env — шаблон лежить у .env.example"
+                "і вписується у файл .env — шаблон лежить у .env.example. "
+                "Подивитись без ключа: python main.py --demo"
             )
         _client = genai.Client(api_key=api_key)
     return _client
@@ -137,15 +138,26 @@ USER_TEMPLATE = """\
 \"\"\"
 """
 
+# temperature тут навмисно немає: для Gemini 3.5 Flash і новіших параметр застарів,
+# і документація просить прибрати його з усіх запитів:
+# https://aistudio.google.com/docs/whats-new-gemini-3.6
 _CONFIG = types.GenerateContentConfig(
     system_instruction=SYSTEM_PROMPT,
     response_mime_type="application/json",
     response_schema=RequestAnalysis,
-    temperature=0.0,
 )
 
-# Скільки токенів спалив прогін — щоб у README були реальні цифри, а не здогадки.
+# Скільки токенів спалив прогін.
 usage = {"prompt": 0, "output": 0, "calls": 0}
+
+
+def _count_usage(resp: types.GenerateContentResponse) -> None:
+    meta = resp.usage_metadata
+    if meta:
+        usage["prompt"] += meta.prompt_token_count or 0
+        # Міркування моделі оплачуються як вихідні токени, але лежать в окремому полі.
+        usage["output"] += (meta.candidates_token_count or 0) + (meta.thoughts_token_count or 0)
+        usage["calls"] += 1
 
 
 class _RpmLimiter:
@@ -185,9 +197,8 @@ class _RpmLimiter:
 limiter = _RpmLimiter(int(os.getenv("RPM", "15")))
 
 
-def _is_transient(exc: Exception) -> bool:
-    text = str(exc).lower()
-    return any(m in text for m in ("429", "resource_exhausted", "500", "503", "unavailable", "timeout", "deadline"))
+def _is_permanent(exc: Exception) -> bool:
+    return isinstance(exc, errors.ClientError) and exc.code not in (408, 429)
 
 
 async def _generate(prompt: str) -> RequestAnalysis:
@@ -195,10 +206,7 @@ async def _generate(prompt: str) -> RequestAnalysis:
     resp = await get_client().aio.models.generate_content(
         model=MODEL, contents=prompt, config=_CONFIG
     )
-    if resp.usage_metadata:
-        usage["prompt"] += resp.usage_metadata.prompt_token_count or 0
-        usage["output"] += resp.usage_metadata.candidates_token_count or 0
-        usage["calls"] += 1
+    _count_usage(resp)
 
     # .parsed вже провалідований SDK через response_schema; якщо він None
     # (обрізана відповідь, safety-блок) — парсимо текст самі й даємо pydantic
@@ -237,7 +245,7 @@ async def classify_request(row: dict) -> ClassifiedRequest:
             last_error = f"невалідна структура: {e.errors()[0]['msg'] if e.errors() else e}"
         except Exception as e:  # мережа, rate limit, safety-блок
             last_error = f"{type(e).__name__}: {e}"
-            if not _is_transient(e) and attempt == MAX_ATTEMPTS - 1:
+            if _is_permanent(e):
                 break
 
         if attempt < MAX_ATTEMPTS - 1:
@@ -282,7 +290,6 @@ _DEDUP_CHUNK = 150
 _DEDUP_CONFIG = types.GenerateContentConfig(
     response_mime_type="application/json",
     response_schema=_DuplicateGroups,
-    temperature=0.0,
 )
 
 
@@ -292,10 +299,7 @@ async def _dedup_chunk(chunk: list[ClassifiedRequest]) -> list[list[str]]:
     resp = await get_client().aio.models.generate_content(
         model=MODEL, contents=_DEDUP_PROMPT.format(listing=listing), config=_DEDUP_CONFIG
     )
-    if resp.usage_metadata:
-        usage["prompt"] += resp.usage_metadata.prompt_token_count or 0
-        usage["output"] += resp.usage_metadata.candidates_token_count or 0
-        usage["calls"] += 1
+    _count_usage(resp)
     groups = resp.parsed or _DuplicateGroups.model_validate_json(resp.text or "{}")
     return [g.request_ids for g in groups.groups]
 
