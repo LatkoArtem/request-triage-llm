@@ -97,7 +97,7 @@ def append_cache(key: str, result: ClassifiedRequest) -> None:
         )
 
 
-async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
+async def dedup_groups(results: list[ClassifiedRequest], no_cache: bool = False) -> tuple[list[list[str]], bool]:
     """
     Дедуплікація з кешем. Вона залежить від усього набору, а не від окремого
     рядка, тому в загальний кеш не вписується — ключ рахується від усіх
@@ -105,8 +105,9 @@ async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
 
     Кеш тут потрібен не стільки заради економії, скільки заради того, щоб
     повторний запуск при вичерпаній квоті не затер уже знайдені зв'язки:
-    без нього невдалий прогін мовчки віддавав порожній related_request_ids
-    і псував раніше отриманий output.json.
+    без нього невдалий прогін віддавав порожній related_request_ids
+    і псував раніше отриманий output.json. Зберігаємо лише повний результат,
+    зокрема порожній: частковий назавжди сховав би пари з чанка, що впав.
     """
     listing = "\n".join(f"{r.id}: {r.short_summary}" for r in results)
     key = hashlib.sha1(f"{PROMPT_VERSION}|{MODEL}|{listing}".encode("utf-8")).hexdigest()
@@ -117,21 +118,23 @@ async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
             cache = json.loads(DEDUP_CACHE_FILE.read_text(encoding="utf-8"))
         except Exception:
             cache = {}
-    if key in cache:
+    if key in cache and not no_cache:
         print("  беремо з кешу")
-        return cache[key]
+        return cache[key], True
 
-    groups = await find_duplicate_groups(results)
-    if groups:
+    groups, complete = await find_duplicate_groups(results)
+    if complete:
         cache[key] = groups
         DEDUP_CACHE_FILE.write_text(
             json.dumps(cache, ensure_ascii=False), encoding="utf-8"
         )
-    return groups
+    return groups, complete
 
 
-async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedRequest]:
-    cached = load_cache()
+async def classify_all(rows: list[dict], concurrency: int, no_cache: bool = False) -> list[ClassifiedRequest]:
+    # З --no-cache файл лишається: нові рядки в кінці перекриють старі,
+    # а оплачені відповіді про решту запитів не зникнуть.
+    cached = {} if no_cache else load_cache()
     hits = sum(1 for row in rows if cache_key(row) in cached)
     if hits:
         print(f"  {hits} з {len(rows)} беремо з кешу (output/cache.jsonl)")
@@ -181,15 +184,12 @@ async def run(
     if demo_mode:
         print(f"ДЕМО: {len(rows)} запитів розбирають прості правила з demo.py, а не модель.")
         results = [demo.classify(row) for row in rows]
-        groups = demo.duplicate_groups(results)
+        groups, complete = demo.duplicate_groups(results), True
         source = "Демо: поля заповнили прості правила з `demo.py`, а не мовна модель."
     else:
         get_client()  # без ключа зупиняємось тут, до запису файлів
-        if no_cache:
-            CACHE_FILE.unlink(missing_ok=True)
-            DEDUP_CACHE_FILE.unlink(missing_ok=True)
         print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
-        results = await classify_all(rows, concurrency)
+        results = await classify_all(rows, concurrency, no_cache)
         if all(r.processing_status is ProcessingStatus.FALLBACK for r in results):
             # Коли падають геть усі рядки — це не «модель сьогодні не в гуморі»,
             # а майже завжди конфіг: не той ключ, недоступна модель, вичерпана квота.
@@ -199,7 +199,7 @@ async def run(
                 f"   {results[0].error}\n   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env."
             )
         print("Шукаю дублікати...")
-        groups = await dedup_groups(results)
+        groups, complete = await dedup_groups(results, no_cache)
         source = f"Модель: `{MODEL}`, промпт {PROMPT_VERSION}."
 
     apply_duplicate_groups(results, groups)
@@ -207,7 +207,7 @@ async def run(
     (out / "output.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    (out / "report.md").write_text(build_report(results, source), encoding="utf-8")
+    (out / "report.md").write_text(build_report(results, source, complete), encoding="utf-8")
     (out / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
@@ -236,7 +236,7 @@ def main() -> None:
         help="скільки запитів до LLM одночасно",
     )
     parser.add_argument(
-        "--no-cache", action="store_true", help="почати з нуля, ігноруючи output/cache.jsonl"
+        "--no-cache", action="store_true", help="спитати модель ще раз, а не брати відповіді з output/cache.jsonl"
     )
     parser.add_argument(
         "--only", help="обробити лише вказані id через кому, напр. REQ-002,REQ-017"

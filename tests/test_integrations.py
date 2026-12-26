@@ -1,11 +1,14 @@
 """Google Sheets і Telegram: справжні бібліотеки, підмінено лише мережу під ними."""
 
+import asyncio
 import json
+from pathlib import Path
 
 import pytest
 import requests
 
 import integrations
+import main
 from report import CSV_COLUMNS
 from schema import Priority
 from test_pipeline import make
@@ -105,6 +108,12 @@ def test_sheet_gets_the_same_columns_as_the_csv(http, sheet, capsys):
     assert header == CSV_COLUMNS
     assert row[0] == "A" and row[CSV_COLUMNS.index("requested_actions")] == "раз; два"
     assert any(":clear" in r.url for r in sent[:-1])
+
+
+def test_demo_sends_nothing_even_with_all_settings(http, telegram, sheet):
+    asyncio.run(main.run(Path("input_requests.csv"), None, 5, no_cache=False, only=None, demo_mode=True))
+    assert (main.OUTPUT_DIR / "demo/output.json").exists()
+    assert http[0] == []
 
 
 def test_missing_credentials_do_not_stop_the_run(monkeypatch, http, capsys):

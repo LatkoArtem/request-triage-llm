@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import llm_client
 import main
 from conftest import gemini_error, gemini_ok
 from schema import Category, ProcessingStatus
+from test_pipeline import make
 
 INPUT = Path("input_requests.csv")
 SAVED = Path("output")
@@ -39,11 +41,23 @@ def run(**options):
     asyncio.run(main.run(**args))
 
 
+def prompt_of(body):
+    return body["contents"][0]["parts"][0]["text"]
+
+
+def is_dedup(body):
+    return "Знайди групи" in prompt_of(body)
+
+
+def written(name):
+    return (main.OUTPUT_DIR / name).read_text("utf-8")
+
+
 def replay(body):
     """Віддає збережені відповіді моделі з output/output.json, ніби їх щойно дав сервер."""
     saved = {r["id"]: r for r in json.loads((SAVED / "output.json").read_text("utf-8"))}
-    prompt = body["contents"][0]["parts"][0]["text"]
-    if "Знайди групи" in prompt:
+    prompt = prompt_of(body)
+    if is_dedup(body):
         return gemini_ok({"groups": [{"request_ids": ["REQ-001", "REQ-013"]}]})
     answer = saved[re.search(r"Запит #(\S+)", prompt)[1]]
     return gemini_ok({
@@ -105,7 +119,7 @@ def test_wrong_key_or_model_is_not_retried(gemini, error):
 def test_blocked_answer_becomes_a_visible_fallback(gemini):
     gemini.answer = lambda _: (200, {"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}})
     result = classify()
-    assert len(gemini.requests) == llm_client.MAX_ATTEMPTS
+    assert len(gemini.requests) == 3  # число з README, а не константа з коду
     assert result.processing_status is ProcessingStatus.FALLBACK
     assert "порожня відповідь" in result.error
 
@@ -155,12 +169,80 @@ def test_run_that_failed_completely_keeps_the_previous_files(gemini):
     assert (main.OUTPUT_DIR / "output.json").read_text("utf-8") == "попередній результат"
 
 
-def test_failed_dedup_does_not_lose_the_classification(gemini, capsys):
-    gemini.answer = lambda body: (
-        gemini_error(503, "UNAVAILABLE", "overloaded")
-        if "Знайди групи" in body["contents"][0]["parts"][0]["text"] else replay(body)
-    )
+def test_search_for_duplicates_is_retried(gemini):
+    errors = [gemini_error(429, "RESOURCE_EXHAUSTED", "quota"), gemini_error(503, "UNAVAILABLE", "overloaded")]
+    gemini.answer = lambda body: errors.pop(0) if is_dedup(body) and errors else replay(body)
     run()
-    rows = json.loads((main.OUTPUT_DIR / "output.json").read_text("utf-8"))
+    assert len(gemini.requests) == 18 + 3
+    assert written("output.json") == (SAVED / "output.json").read_text("utf-8")
+    assert "не завершено" not in written("report.md")
+
+
+def test_failed_search_for_duplicates_is_visible_and_repeated_next_time(gemini, capsys):
+    gemini.answer = lambda body: gemini_error(503, "UNAVAILABLE", "overloaded") if is_dedup(body) else replay(body)
+    run()
+    assert len(gemini.requests) == 18 + 3
+    rows = json.loads(written("output.json"))
     assert len(rows) == 18 and not any(r["related_request_ids"] for r in rows)
-    assert "чанк дедуплікації пропущено" in capsys.readouterr().out
+    assert "Пошук дублікатів не завершено" in written("report.md")
+    assert "overloaded" in capsys.readouterr().out
+
+    gemini.answer = replay
+    run()
+    assert len(gemini.requests) == 18 + 3 + 1  # класифікація вже в кеші
+    assert written("output.json") == (SAVED / "output.json").read_text("utf-8")
+    assert "не завершено" not in written("report.md")
+
+
+def test_partial_search_for_duplicates_is_not_cached(gemini):
+    results = [make(id=f"REQ-{i}", short_summary=f"Задача {i}") for i in range(160)]  # дві групи: 150 і 10
+    second_group_works = False
+
+    def answer(body):
+        if "REQ-151:" not in prompt_of(body):
+            return gemini_ok({"groups": [{"request_ids": ["REQ-0", "REQ-1"]}]})
+        if second_group_works:
+            return gemini_ok({"groups": [{"request_ids": ["REQ-151", "REQ-152"]}]})
+        return gemini_error(400, "INVALID_ARGUMENT", "no")
+
+    gemini.answer = answer
+    main.OUTPUT_DIR.mkdir()
+    assert asyncio.run(main.dedup_groups(results)) == ([["REQ-0", "REQ-1"]], False)
+    second_group_works = True
+    everything = ([["REQ-0", "REQ-1"], ["REQ-151", "REQ-152"]], True)
+    assert asyncio.run(main.dedup_groups(results)) == everything
+    before = len(gemini.requests)
+    assert asyncio.run(main.dedup_groups(results)) == everything
+    assert len(gemini.requests) == before
+
+
+def test_second_run_is_free_when_there_are_no_duplicates(gemini):
+    gemini.answer = lambda body: gemini_ok({"groups": []}) if is_dedup(body) else replay(body)
+    run()
+    run()
+    assert len(gemini.requests) == 19
+
+
+def test_no_cache_asks_again_only_about_the_chosen_messages(gemini, monkeypatch):
+    gemini.answer = replay
+    run()
+
+    def surer(body):
+        code, answer = replay(body)
+        part = answer["candidates"][0]["content"]["parts"][0]
+        part["text"] = part["text"].replace('"confidence": 0.4', '"confidence": 0.5')
+        return code, answer
+
+    gemini.answer = surer
+    monkeypatch.setattr(sys, "argv", ["main.py", "--no-cache", "--only", "REQ-002"])
+    main.main()
+    assert len(gemini.requests) == 19 + 2  # REQ-002 і пошук дублікатів
+    assert [(r["id"], r["confidence"]) for r in json.loads(written("output.json"))] == [("REQ-002", 0.5)]
+
+    run()
+    assert len(gemini.requests) == 19 + 2  # відповіді про решту лишилися в кеші
+    assert {r["id"]: r["confidence"] for r in json.loads(written("output.json"))}["REQ-002"] == 0.5
+
+    monkeypatch.setattr(sys, "argv", ["main.py", "--no-cache"])
+    main.main()
+    assert len(gemini.requests) == 19 + 2 + 19

@@ -7,6 +7,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import llm_client
 import main
@@ -214,3 +215,25 @@ def test_rpm_limiter_evicts_old_calls_and_can_be_disabled():
     disabled = llm_client._RpmLimiter(0)
     asyncio.run(disabled.acquire())
     assert not disabled._calls
+
+
+def test_rpm_limiter_waits_when_the_minute_is_full(monkeypatch):
+    clock = [0.0]
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(llm_client, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    limiter = llm_client._RpmLimiter(2)
+
+    async def three_calls():
+        started = []
+        for _ in range(3):
+            await limiter.acquire()
+            started.append(clock[0])
+        return started
+
+    first, second, third = asyncio.run(three_calls())
+    assert (first, second) == (0, 0)
+    assert 60 <= third < 61

@@ -54,6 +54,16 @@ def test_without_a_key_the_run_stops_before_writing(project):
     assert saved(project) == before
 
 
+@pytest.mark.parametrize("args, expected", [
+    (["--only", "REQ-017, REQ-002"], ["REQ-002", "REQ-017"]),
+    (["--limit", "3"], ["REQ-001", "REQ-002", "REQ-003"]),
+])
+def test_only_and_limit_choose_messages(project, args, expected):
+    code, out = cli(project, "main.py", "--demo", *args)
+    assert code == 0, out
+    assert [r["id"] for r in json.loads((project / "output/demo/output.json").read_text("utf-8"))] == expected
+
+
 def numbers(out):
     return {m[0]: (m[1], m[2]) for m in re.findall(r"^  (\w+) +(\d+)/18 +\d+% +(\d+)/18", out, re.M)}
 

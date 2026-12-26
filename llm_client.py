@@ -8,7 +8,8 @@
   сервер, чи pydantic не прийняв відповідь. Решта 4xx (хибний ключ, немає
   такої моделі) повтором не лікується, тому спроба одна;
 - після цього — fallback-запис, а не виняток: один поганий рядок не має
-  валити весь батч.
+  валити весь батч. Пошук дублікатів повторюється так само, а його остаточний
+  збій видно у звіті.
 """
 
 import asyncio
@@ -201,10 +202,11 @@ def _is_permanent(exc: Exception) -> bool:
     return isinstance(exc, errors.ClientError) and exc.code not in (408, 429)
 
 
-async def _generate(prompt: str) -> RequestAnalysis:
+async def _generate(prompt: str, config: types.GenerateContentConfig = _CONFIG) -> BaseModel:
+    """Один виклик моделі. Повертає об'єкт класу config.response_schema."""
     await limiter.acquire()
     resp = await get_client().aio.models.generate_content(
-        model=MODEL, contents=prompt, config=_CONFIG
+        model=MODEL, contents=prompt, config=config
     )
     _count_usage(resp)
 
@@ -215,7 +217,20 @@ async def _generate(prompt: str) -> RequestAnalysis:
         return resp.parsed
     if not resp.text:
         raise ValueError("порожня відповідь моделі")
-    return RequestAnalysis.model_validate_json(resp.text)
+    return config.response_schema.model_validate_json(resp.text)
+
+
+async def _with_retries(*args) -> BaseModel:
+    """_generate до трьох разів. Якщо не вийшло, кидає останню помилку."""
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            return await _generate(*args)
+        except Exception as e:  # мережа, rate limit, safety-блок, невалідна структура
+            if _is_permanent(e) or attempt == MAX_ATTEMPTS - 1:
+                raise
+        # Експоненційний backoff + джитер: під час 429 усі задачі інакше
+        # прокидаються одночасно і знову вбивають квоту.
+        await asyncio.sleep(2**attempt + random.random())
 
 
 async def classify_request(row: dict) -> ClassifiedRequest:
@@ -227,33 +242,22 @@ async def classify_request(row: dict) -> ClassifiedRequest:
         raw_text=(row.get("raw_text") or "").strip() or "[порожнє повідомлення]",
     )
 
-    last_error = "невідома помилка"
-    for attempt in range(MAX_ATTEMPTS):
-        try:
-            analysis = await _generate(prompt)
-            # dict(model), а не model_dump(): останній прогнав би поля через
-            # field_serializer і перетворив "не визначено" на None, який
-            # конструктор ClassifiedRequest вже не прийме.
-            return ClassifiedRequest(
-                **dict(analysis),
-                id=row["id"],
-                channel=row.get("channel", ""),
-                timestamp=row.get("timestamp", ""),
-                raw_text=row.get("raw_text", ""),
-            )
-        except ValidationError as e:
-            last_error = f"невалідна структура: {e.errors()[0]['msg'] if e.errors() else e}"
-        except Exception as e:  # мережа, rate limit, safety-блок
-            last_error = f"{type(e).__name__}: {e}"
-            if _is_permanent(e):
-                break
-
-        if attempt < MAX_ATTEMPTS - 1:
-            # Експоненційний backoff + джитер: під час 429 усі задачі інакше
-            # прокидаються одночасно і знову вбивають квоту.
-            await asyncio.sleep(2**attempt + random.random())
-
-    return fallback_request(row, last_error)
+    try:
+        analysis = await _with_retries(prompt)
+        # dict(model), а не model_dump(): останній прогнав би поля через
+        # field_serializer і перетворив "не визначено" на None, який
+        # конструктор ClassifiedRequest вже не прийме.
+        return ClassifiedRequest(
+            **dict(analysis),
+            id=row["id"],
+            channel=row.get("channel", ""),
+            timestamp=row.get("timestamp", ""),
+            raw_text=row.get("raw_text", ""),
+        )
+    except ValidationError as e:
+        return fallback_request(row, f"невалідна структура: {e.errors()[0]['msg'] if e.errors() else e}")
+    except Exception as e:
+        return fallback_request(row, f"{type(e).__name__}: {e}")
 
 
 # --- Другий прохід: дедуплікація --------------------------------------------
@@ -295,18 +299,15 @@ _DEDUP_CONFIG = types.GenerateContentConfig(
 
 async def _dedup_chunk(chunk: list[ClassifiedRequest]) -> list[list[str]]:
     listing = "\n".join(f"{r.id}: {r.short_summary}" for r in chunk)
-    await limiter.acquire()
-    resp = await get_client().aio.models.generate_content(
-        model=MODEL, contents=_DEDUP_PROMPT.format(listing=listing), config=_DEDUP_CONFIG
-    )
-    _count_usage(resp)
-    groups = resp.parsed or _DuplicateGroups.model_validate_json(resp.text or "{}")
-    return [g.request_ids for g in groups.groups]
+    answer = await _with_retries(_DEDUP_PROMPT.format(listing=listing), _DEDUP_CONFIG)
+    return [g.request_ids for g in answer.groups]
 
 
-async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
+async def find_duplicate_groups(results: list[ClassifiedRequest]) -> tuple[list[list[str]], bool]:
     """
-    Шукає групи запитів, які просять одне й те саме.
+    Шукає групи запитів, які просять одне й те саме. Друге значення — чи
+    пройшли всі чанки: без нього порожній список після збою не відрізнити
+    від «дублікатів немає».
 
     Ріжемо на чанки: весь інбокс в одному промпті — це і вихід за контекст на
     великих обсягах, і падіння якості (у списку на тисячі рядків модель
@@ -314,8 +315,8 @@ async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[s
     не знайдуться. Вхідний порядок тут допомагає — схожі запити зазвичай
     приходять близько в часі, а отже і в сусідніх рядках CSV.
 
-    Помилка на цьому кроці не критична: основний результат уже є, тому просто
-    пропускаємо чанк і йдемо далі, а не валимо прогін.
+    Помилка на цьому кроці не критична: основний результат уже є, тому після
+    трьох спроб пропускаємо чанк і йдемо далі, а не валимо прогін.
     """
     chunks = [results[i : i + _DEDUP_CHUNK] for i in range(0, len(results), _DEDUP_CHUNK)]
     outcomes = await asyncio.gather(
@@ -328,7 +329,7 @@ async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[s
             print(f"  ! чанк дедуплікації пропущено: {type(outcome).__name__}: {outcome}")
             continue
         groups.extend(outcome)
-    return groups
+    return groups, not any(isinstance(o, BaseException) for o in outcomes)
 
 
 def apply_duplicate_groups(results: list[ClassifiedRequest], groups: list[list[str]]) -> None:
