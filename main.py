@@ -156,8 +156,12 @@ async def classify_all(rows: list[dict], concurrency: int, no_cache: bool = Fals
             done += 1
             return cached[key]
 
-        async with sem:
-            result = await classify_request(row)
+        await sem.acquire()
+        result = await classify_request(row)
+        # Після SetupError сюди не доходимо навмисно: місце лишається зайнятим, і жоден
+        # новий запит не стартує. Інакше наступні встигають почати з'єднання, прогін
+        # обриває їх на півдорозі, і під поясненням помилки з'являється RuntimeWarning.
+        sem.release()
         done += 1
         if result.processing_status is ProcessingStatus.OK:
             append_cache(key, result)
@@ -237,7 +241,7 @@ def main() -> None:
     parser.add_argument(
         "--concurrency",
         type=int,
-        default=int(os.getenv("CONCURRENCY", "5")),
+        default=os.getenv("CONCURRENCY") or "5",  # рядок: нечислове значення argparse пояснить сам
         help="скільки запитів до LLM одночасно",
     )
     parser.add_argument(

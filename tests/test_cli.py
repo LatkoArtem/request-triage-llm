@@ -21,9 +21,9 @@ def project(tmp_path):
     return tmp_path
 
 
-def cli(project, *args):
+def cli(project, *args, **settings):
     # PYTHONUTF8 прибрано навмисно: на Windows вивід у канал має лишатися в UTF-8 і без неї.
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")} | settings
     result = subprocess.run([sys.executable, *args], cwd=project, env=env, capture_output=True)
     return result.returncode, (result.stdout + result.stderr).decode("utf-8")
 
@@ -52,6 +52,14 @@ def test_without_a_key_the_run_stops_before_writing(project):
     assert "GEMINI_API_KEY не заданий" in out and "--demo" in out and "Traceback" not in out
     assert "Класифікую" not in out  # зупинка одразу, без спроб і пауз
     assert saved(project) == before
+
+
+def test_empty_settings_mean_the_defaults(project):
+    empty = dict(RPM="", CONCURRENCY="", GEMINI_MODEL="")
+    code, out = cli(project, "main.py", "--demo", "--limit", "1", **empty)
+    assert code == 0, out
+    code, out = cli(project, "-c", "import llm_client as c; print(c.MODEL, c.limiter.rpm)", **empty)
+    assert out.split() == ["gemini-3.6-flash", "15"]
 
 
 @pytest.mark.parametrize("args, expected", [

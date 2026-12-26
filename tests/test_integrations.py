@@ -116,8 +116,11 @@ def test_demo_sends_nothing_even_with_all_settings(http, telegram, sheet):
     assert http[0] == []
 
 
-def test_missing_credentials_do_not_stop_the_run(monkeypatch, http, capsys):
+@pytest.mark.parametrize("setting, file", [("no-such-file.json", "no-such-file.json"), ("", "credentials.json")])
+def test_missing_credentials_do_not_stop_the_run(monkeypatch, tmp_path, http, capsys, setting, file):
+    monkeypatch.chdir(tmp_path)  # у теці розробника може лежати справжній credentials.json
     monkeypatch.setenv("GOOGLE_SHEET_ID", "sheet-id")
-    monkeypatch.setenv("GOOGLE_CREDENTIALS_FILE", "no-such-file.json")
+    monkeypatch.setenv("GOOGLE_CREDENTIALS_FILE", setting)
     integrations.write_to_sheet([make()])
-    assert "Google Sheets пропущено" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Google Sheets пропущено" in out and f"'{file}'" in out

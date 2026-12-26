@@ -17,7 +17,7 @@ from report import CSV_COLUMNS
 
 def write_to_sheet(results: list[ClassifiedRequest]) -> None:
     sheet_id = os.getenv("GOOGLE_SHEET_ID")
-    creds_path = os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")
+    creds_path = os.getenv("GOOGLE_CREDENTIALS_FILE") or "credentials.json"
     if not sheet_id:
         return
 

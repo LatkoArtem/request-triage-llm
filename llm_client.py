@@ -40,7 +40,8 @@ try:
 except ImportError:
     pass
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+# "or", а не другий аргумент getenv: порожній рядок у .env теж означає типове значення.
+MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"
 MAX_ATTEMPTS = 3
 
 # Версія промпту входить у ключ кешу. Поки вона не змінена після правки
@@ -196,7 +197,7 @@ class _RpmLimiter:
                 await asyncio.sleep(60 - (now - self._calls[0]) + 0.05)
 
 
-limiter = _RpmLimiter(int(os.getenv("RPM", "15")))
+limiter = _RpmLimiter(int(os.getenv("RPM") or 15))
 
 
 def _is_permanent(exc: Exception) -> bool:

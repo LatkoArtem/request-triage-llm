@@ -130,6 +130,21 @@ def test_wrong_key_or_model_stops_the_run_at_the_first_refusal(gemini, monkeypat
     assert written("output.json") == "попередній результат"
 
 
+def test_no_new_request_starts_after_a_refusal(gemini, monkeypatch):
+    # Розпочаті й обірвані з'єднання лишали після пояснення помилки RuntimeWarning.
+    started, classify_request = [], main.classify_request
+
+    async def spy(row):
+        started.append(row["id"])
+        return await classify_request(row)
+
+    monkeypatch.setattr(main, "classify_request", spy)
+    gemini.answer = lambda _: WRONG_SETUP[0]
+    with pytest.raises(llm_client.SetupError):
+        run(concurrency=3)
+    assert started == ["REQ-001", "REQ-002", "REQ-003"]
+
+
 def test_key_refused_after_the_messages_stops_before_writing(gemini):
     gemini.answer = lambda body: WRONG_SETUP[0] if is_dedup(body) else replay(body)
     with pytest.raises(llm_client.SetupError):
@@ -218,7 +233,8 @@ def test_failed_messages_are_left_out_of_the_search_for_duplicates(gemini):
     assert "не вдалось класифікувати" not in search
 
 
-def test_concurrency_from_the_environment_limits_parallel_requests(gemini, monkeypatch):
+@pytest.mark.parametrize("setting, expected", [("2", 2), ("", 5)])
+def test_concurrency_from_the_environment_limits_parallel_requests(gemini, monkeypatch, setting, expected):
     lock, active, peak = threading.Lock(), 0, 0
 
     def answer(body):
@@ -226,16 +242,16 @@ def test_concurrency_from_the_environment_limits_parallel_requests(gemini, monke
         with lock:
             active += 1
             peak = max(peak, active)
-        time.sleep(0.2)
+        time.sleep(0.4)
         with lock:
             active -= 1
         return replay(body)
 
     gemini.answer = answer
-    monkeypatch.setenv("CONCURRENCY", "2")
+    monkeypatch.setenv("CONCURRENCY", setting)
     monkeypatch.setattr(sys, "argv", ["main.py", "--limit", "6"])
     main.main()
-    assert peak == 2
+    assert peak == expected
 
 
 def test_run_that_failed_completely_keeps_the_previous_files(gemini):
@@ -273,7 +289,7 @@ def test_failed_search_for_duplicates_is_visible_and_repeated_next_time(gemini, 
 
 
 def test_partial_search_for_duplicates_is_not_cached(gemini):
-    results = [make(id=f"REQ-{i}", short_summary=f"Задача {i}") for i in range(160)]  # дві групи: 150 і 10
+    results = [make(id=f"REQ-{i}", short_summary=f"Задача {i}") for i in range(160)]
     second_group_works = False
 
     def answer(body):
@@ -286,6 +302,8 @@ def test_partial_search_for_duplicates_is_not_cached(gemini):
     gemini.answer = answer
     main.OUTPUT_DIR.mkdir()
     assert asyncio.run(main.dedup_groups(results)) == ([["REQ-0", "REQ-1"]], False)
+    sizes = [len(re.findall(r"^REQ-\d+: ", prompt_of(r["body"]), re.M)) for r in gemini.requests]
+    assert sorted(sizes) == [10, 150]  # розмір групи з README
     second_group_works = True
     everything = ([["REQ-0", "REQ-1"], ["REQ-151", "REQ-152"]], True)
     assert asyncio.run(main.dedup_groups(results)) == everything
