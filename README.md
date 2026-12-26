@@ -11,10 +11,10 @@ This is a test assignment for an AI Engineer position. The messages, the prompt,
 
 | Same as my label | Gemini, saved run | Demo rules | One label for all |
 |---|---|---|---|
-| Category | 17 of 18 | 17 of 18 | 7 of 18 |
-| Department | 18 of 18 | 18 of 18 | 4 of 18 |
-| Priority | 18 of 18 | 18 of 18 | 8 of 18 |
-| Needs clarification | 18 of 18 | 17 of 18 | 15 of 18 |
+| Category | 17/18 | 17/18 | 7/18 |
+| Department | 18/18 | 18/18 | 4/18 |
+| Priority | 18/18 | 18/18 | 8/18 |
+| Needs clarification | 18/18 | 17/18 | 15/18 |
 
 The demo rules are keywords written for these same messages. They score almost the same as Gemini, so this set does not show what the model is worth. The last column gives every message the most common label. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
 
@@ -109,7 +109,7 @@ The set is useful for one thing: it shows when a change of the prompt breaks wha
 
 **Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
 
-**Where the messages come from.** The 18 messages in `input_requests.csv` are the sample for this assignment. They contain one first name, no surnames or contacts, and one link, to `example.com`. One message named a real company. That name is replaced with "our company" in the input and in the saved answers, the model saw the original.
+**The messages.** The 18 messages in `input_requests.csv` are the sample for this assignment. They contain one first name, no surnames or contacts, and one link, to `example.com`. One message named a real company. That name is replaced with "our company" in the input and in the saved answers, the model saw the original.
 
 ## Run it
 
