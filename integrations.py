@@ -9,6 +9,7 @@
 
 import os
 from collections import Counter
+from html import escape
 
 from schema import ClassifiedRequest, Priority, ProcessingStatus
 from report import CSV_COLUMNS
@@ -50,15 +51,28 @@ def build_digest(results: list[ClassifiedRequest]) -> str:
     lines = [f"<b>Тріаж інбоксу: {len(results)} запитів</b>", ""]
     lines += [f"{cat}: {n}" for cat, n in by_category.most_common()]
 
+    # Текст пише модель за чужим повідомленням. Без екранування один символ "<"
+    # у summary — і Telegram відхиляє весь дайджест.
+    def items(requests: list[ClassifiedRequest]) -> list[str]:
+        return [f"• {escape(r.id)} — {escape(r.short_summary)}" for r in requests]
+
     if urgent:
         lines += ["", f"<b>🔥 Терміново ({len(urgent)})</b>"]
-        lines += [f"• {r.id} — {r.short_summary}" for r in urgent]
+        lines += items(urgent)
     if unclear:
         lines += ["", f"<b>❓ Потребують уточнення ({len(unclear)})</b>"]
-        lines += [f"• {r.id} — {r.short_summary}" for r in unclear]
+        lines += items(unclear)
     if failed:
         lines += ["", f"<b>⚠️ Не оброблено автоматично: {len(failed)}</b>"]
-    return "\n".join(lines)
+
+    # 4096 — ліміт Telegram на довжину повідомлення. Ріжемо по рядках: тег,
+    # обрізаний посередині, Telegram теж не приймає.
+    text = ""
+    for i, line in enumerate(lines):
+        if len(text) + len(line) > 4000:
+            return f"{text}… і ще рядків: {len(lines) - i}"
+        text += line + "\n"
+    return text.rstrip()
 
 
 def send_telegram_digest(results: list[ClassifiedRequest]) -> None:
@@ -70,13 +84,11 @@ def send_telegram_digest(results: list[ClassifiedRequest]) -> None:
     try:
         import requests
 
-        # 4096 — ліміт Telegram на довжину повідомлення; на 18 запитах ми в нього
-        # влазимо з запасом, на тисячі — ні, тому просто ріжемо.
         resp = requests.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
             json={
                 "chat_id": chat_id,
-                "text": build_digest(results)[:4000],
+                "text": build_digest(results),
                 "parse_mode": "HTML",
             },
             timeout=15,
@@ -84,4 +96,5 @@ def send_telegram_digest(results: list[ClassifiedRequest]) -> None:
         resp.raise_for_status()
         print("Telegram-дайджест відправлено.")
     except Exception as e:
-        print(f"  ! Telegram пропущено: {type(e).__name__}: {e}")
+        # Токен — частина адреси, а requests кладе адресу в текст помилки.
+        print(f"  ! Telegram пропущено: {type(e).__name__}: {str(e).replace(token, '***')}")
