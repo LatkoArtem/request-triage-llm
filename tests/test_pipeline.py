@@ -1,7 +1,5 @@
 """
-Офлайн-перевірка пайплайну: без мережі, без ключа, без pytest.
-
-    python test_pipeline.py
+Офлайн-перевірка логіки: без мережі й без ключа.
 
 Перевіряє те, що реально може зламатись мовчки: серіалізацію схеми,
 агрегати звіту, поведінку на невалідній відповіді LLM і на 429.
@@ -11,6 +9,7 @@ import asyncio
 import json
 
 import llm_client
+import main
 from integrations import build_digest
 from report import build_csv, build_report
 from schema import (
@@ -122,11 +121,7 @@ def test_digest_mentions_urgent_and_unclear():
     assert "❓ Потребують уточнення (1)" in text and "B —" in text
 
 
-def _patch_generate(fn):
-    llm_client._generate = fn
-
-
-def test_invalid_llm_output_falls_back_after_retries():
+def test_invalid_llm_output_falls_back_after_retries(monkeypatch):
     calls = 0
 
     async def broken(_prompt):
@@ -134,15 +129,15 @@ def test_invalid_llm_output_falls_back_after_retries():
         calls += 1
         return RequestAnalysis.model_validate_json('{"nonsense": true}')  # ValidationError
 
-    _patch_generate(broken)
-    llm_client.MAX_ATTEMPTS = 2
+    monkeypatch.setattr(llm_client, "_generate", broken)
+    monkeypatch.setattr(llm_client, "MAX_ATTEMPTS", 2)
     result = asyncio.run(llm_client.classify_request(ROW))
     assert calls == 2, calls
     assert result.processing_status is ProcessingStatus.FALLBACK
     assert "невалідна структура" in (result.error or "")
 
 
-def test_transient_error_is_retried_then_succeeds():
+def test_transient_error_is_retried_then_succeeds(monkeypatch):
     calls = 0
 
     async def flaky(_prompt):
@@ -162,8 +157,7 @@ def test_transient_error_is_retried_then_succeeds():
             confidence=0.8,
         )
 
-    _patch_generate(flaky)
-    llm_client.MAX_ATTEMPTS = 3
+    monkeypatch.setattr(llm_client, "_generate", flaky)
     result = asyncio.run(llm_client.classify_request(ROW))
     assert calls == 2, calls
     assert result.processing_status is ProcessingStatus.OK
@@ -200,16 +194,13 @@ def test_json_output_can_be_read_back():
     assert restored == original
 
 
-def test_cache_key_reacts_to_text_and_model():
-    import main
-
+def test_cache_key_reacts_to_text_and_model(monkeypatch):
     base = dict(ROW)
     key = main.cache_key(base)
     assert main.cache_key(dict(base)) == key                       # стабільний
     assert main.cache_key({**base, "raw_text": "інше"}) != key      # текст переписали
-    llm_client.MODEL, main.MODEL = main.MODEL, "gemini-інша"
+    monkeypatch.setattr(main, "MODEL", "gemini-інша")
     assert main.cache_key(base) != key                             # модель змінили
-    main.MODEL = llm_client.MODEL
 
 
 def test_rpm_limiter_evicts_old_calls_and_can_be_disabled():
@@ -223,13 +214,3 @@ def test_rpm_limiter_evicts_old_calls_and_can_be_disabled():
     disabled = llm_client._RpmLimiter(0)
     asyncio.run(disabled.acquire())
     assert not disabled._calls
-
-
-if __name__ == "__main__":
-    original_sleep = asyncio.sleep
-    asyncio.sleep = lambda *_a, **_k: original_sleep(0)  # не чекаємо backoff у тестах
-    tests = [v for k, v in sorted(vars().items()) if k.startswith("test_") and callable(v)]
-    for t in tests:
-        t()
-        print(f"ok  {t.__name__}")
-    print(f"\n{len(tests)} перевірок пройдено.")
