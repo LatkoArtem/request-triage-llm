@@ -9,12 +9,14 @@ Turns free-form messages from Slack, Telegram and email into tickets with a cate
 
 This is a test assignment for an AI Engineer position. The messages, the prompt, the reports and the comments in the code are in Ukrainian. Without a key it runs as a demo, where simple keyword rules stand in for the model.
 
-| | Category | Department | Priority | Needs clarification |
-|---|---|---|---|---|
-| Saved run with Gemini agrees with my labels | **17 of 18** | **18 of 18** | **18 of 18** | **18 of 18** |
-| The most common label for every message | 7 of 18 | 4 of 18 | 8 of 18 | 15 of 18 |
+| Agrees with my labels | Saved run with Gemini | One label for all messages |
+|---|---|---|
+| Category | **17 of 18** | 7 of 18 |
+| Department | **18 of 18** | 4 of 18 |
+| Priority | **18 of 18** | 8 of 18 |
+| Needs clarification | **18 of 18** | 15 of 18 |
 
-`python evaluate.py` counts both rows from the files in this repository. They are not accuracy on new messages, and [the section about quality](#how-good-are-the-answers) says why.
+The last column gives every message the most common label. `python evaluate.py` counts both columns from the files in this repository. They are not accuracy on new messages, and [the section about quality](#how-good-are-the-answers) says why.
 
 <img src="assets/screens/sheet.webp" alt="Google Sheet filled by the saved run: eight messages, each with its channel, time, category, department, priority, deadline and a one-sentence summary in Ukrainian" width="100%">
 
@@ -92,12 +94,16 @@ I labelled the 18 messages by hand in `eval_gold.csv`. `evaluate.py` compares fo
 
 `REQ-006` asks for a service that summarises a weekly data export. My label is automation, the model says report. Both can be defended.
 
-| | Category | Department | Priority | Needs clarification |
-|---|---|---|---|---|
-| Saved run, Gemini | 17 of 18 | 18 of 18 | 18 of 18 | 18 of 18 |
-| Demo rules, no model | 17 of 18 | 18 of 18 | 18 of 18 | 17 of 18 |
+The demo rules, which use no model, get this on the same messages:
 
-The second row is a warning, not a success. Keyword rules written for these same messages score almost as well as the model, so this set is too small and too familiar to show what the model is worth. Two more reasons not to read the numbers as accuracy:
+| Agrees with my labels | Saved run with Gemini | Demo rules |
+|---|---|---|
+| Category | 17 of 18 | 17 of 18 |
+| Department | 18 of 18 | 18 of 18 |
+| Priority | 18 of 18 | 18 of 18 |
+| Needs clarification | 18 of 18 | 17 of 18 |
+
+The last column is a warning, not a success. Keyword rules written for these same messages score almost as well as the model, so this set is too small and too familiar to show what the model is worth. Two more reasons not to read the numbers as accuracy:
 
 - I wrote the labels after I had seen the answers of the model.
 - The prompt uses some of these messages as examples, `REQ-011` word for word.
