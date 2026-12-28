@@ -5,6 +5,7 @@
 
     python main.py
     python main.py --limit 3 --concurrency 2
+    python main.py --demo      # без ключа: прості правила замість моделі
 """
 
 import argparse
@@ -13,10 +14,12 @@ import csv
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+import demo
 from integrations import send_telegram_digest, write_to_sheet
 from llm_client import (
     MODEL,
@@ -24,6 +27,7 @@ from llm_client import (
     apply_duplicate_groups,
     classify_request,
     find_duplicate_groups,
+    get_client,
     usage,
 )
 from report import build_csv, build_report
@@ -38,20 +42,35 @@ DEDUP_CACHE_FILE = OUTPUT_DIR / "dedup_cache.json"
 
 def load_requests(path: Path) -> list[dict]:
     with path.open(encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
-    missing = [r for r in rows if not r.get("id")]
-    if missing:
-        raise ValueError(f"У {path} є рядки без id — файл побитий")
+        reader = csv.DictReader(f, restval="")
+        rows = list(reader)
+    absent = {"id", "raw_text"} - set(reader.fieldnames or [])
+    if absent:
+        raise ValueError(f"У {path} немає колонок: {', '.join(sorted(absent))}. Роздільник має бути комою.")
+    if not rows:
+        raise ValueError(f"У {path} немає жодного запиту")
+    seen = set()
+    for r in rows:
+        if not r["id"]:
+            raise ValueError(f"У {path} є рядки без id — файл побитий")
+        if r["id"] in seen:
+            raise ValueError(f"У {path} id {r['id']} повторюється")
+        if None in r:
+            # Зайві клітинки: кома в тексті без лапок. Мовчки ми б втратили кінець повідомлення.
+            raise ValueError(f"У {path} рядок {r['id']} має зайві колонки — візьми raw_text у лапки")
+        seen.add(r["id"])
     return rows
 
 
 def cache_key(row: dict) -> str:
     """
-    Ключ рахується від тексту, а не від id: якщо запит переписали, це вже
-    інший запит. Модель і версія промпту теж входять — інакше після заміни
-    моделі прогін мовчки віддасть старі класифікації.
+    У ключі все, від чого залежить запис: кожне поле рядка, яке йде в промпт
+    і у вивід. Змінили текст, канал чи час — це вже інший запит. Модель і версія
+    промпту теж входять — інакше після заміни моделі прогін мовчки віддасть
+    старі класифікації.
     """
-    raw = f"{PROMPT_VERSION}|{MODEL}|{row['id']}|{row.get('raw_text', '')}"
+    fields = [row.get(name, "") for name in ("id", "channel", "timestamp", "raw_text")]
+    raw = json.dumps([PROMPT_VERSION, MODEL, *fields], ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -80,7 +99,7 @@ def append_cache(key: str, result: ClassifiedRequest) -> None:
         )
 
 
-async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
+async def dedup_groups(results: list[ClassifiedRequest], no_cache: bool = False) -> tuple[list[list[str]], bool]:
     """
     Дедуплікація з кешем. Вона залежить від усього набору, а не від окремого
     рядка, тому в загальний кеш не вписується — ключ рахується від усіх
@@ -88,9 +107,13 @@ async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
 
     Кеш тут потрібен не стільки заради економії, скільки заради того, щоб
     повторний запуск при вичерпаній квоті не затер уже знайдені зв'язки:
-    без нього невдалий прогін мовчки віддавав порожній related_request_ids
-    і псував раніше отриманий output.json.
+    без нього невдалий прогін віддавав порожній related_request_ids
+    і псував раніше отриманий output.json. Зберігаємо лише повний результат,
+    зокрема порожній: частковий назавжди сховав би пари з чанка, що впав.
     """
+    # Fallback'и не порівнюємо: замість summary в них однакова заглушка,
+    # і два збої виглядали б для моделі як два однакові запити.
+    results = [r for r in results if r.processing_status is ProcessingStatus.OK]
     listing = "\n".join(f"{r.id}: {r.short_summary}" for r in results)
     key = hashlib.sha1(f"{PROMPT_VERSION}|{MODEL}|{listing}".encode("utf-8")).hexdigest()
 
@@ -100,28 +123,30 @@ async def dedup_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
             cache = json.loads(DEDUP_CACHE_FILE.read_text(encoding="utf-8"))
         except Exception:
             cache = {}
-    if key in cache:
+    if key in cache and not no_cache:
         print("  беремо з кешу")
-        return cache[key]
+        return cache[key], True
 
-    groups = await find_duplicate_groups(results)
-    if groups:
+    groups, complete = await find_duplicate_groups(results)
+    if complete:
         cache[key] = groups
         DEDUP_CACHE_FILE.write_text(
             json.dumps(cache, ensure_ascii=False), encoding="utf-8"
         )
-    return groups
+    return groups, complete
 
 
-async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedRequest]:
-    cached = load_cache()
+async def classify_all(rows: list[dict], concurrency: int, no_cache: bool = False) -> list[ClassifiedRequest]:
+    # З --no-cache файл лишається: нові рядки в кінці перекриють старі,
+    # а оплачені відповіді про решту запитів не зникнуть.
+    cached = {} if no_cache else load_cache()
     hits = sum(1 for row in rows if cache_key(row) in cached)
     if hits:
         print(f"  {hits} з {len(rows)} беремо з кешу (output/cache.jsonl)")
 
     # Ліміт RPM тримає llm_client; семафор обмежує кількість одночасних
     # з'єднань, щоб на великому файлі не створити 10 000 корутин з сокетами.
-    sem = asyncio.Semaphore(concurrency)
+    sem = asyncio.Semaphore(max(1, concurrency))
     done = 0
 
     async def one(row: dict) -> ClassifiedRequest:
@@ -131,13 +156,17 @@ async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedReq
             done += 1
             return cached[key]
 
-        async with sem:
-            result = await classify_request(row)
+        await sem.acquire()
+        result = await classify_request(row)
+        # Після SetupError сюди не доходимо навмисно: місце лишається зайнятим, і жоден
+        # новий запит не стартує. Інакше наступні встигають почати з'єднання, прогін
+        # обриває їх на півдорозі, і під поясненням помилки з'являється RuntimeWarning.
+        sem.release()
         done += 1
         if result.processing_status is ProcessingStatus.OK:
             append_cache(key, result)
-        mark = "!" if result.processing_status is ProcessingStatus.FALLBACK else "."
-        print(f"  [{done}/{len(rows)}] {result.id} {mark} {result.category.value}")
+        outcome = f". {result.category.value}" if result.processing_status is ProcessingStatus.OK else f"! {result.error}"
+        print(f"  [{done}/{len(rows)}] {result.id} {outcome}")
         return result
 
     # gather зберігає порядок вхідних задач, тому вивід іде в порядку CSV,
@@ -145,67 +174,90 @@ async def classify_all(rows: list[dict], concurrency: int) -> list[ClassifiedReq
     return list(await asyncio.gather(*(one(row) for row in rows)))
 
 
-async def run(input_csv: Path, limit: int | None, concurrency: int, no_cache: bool, only: str | None) -> None:
+async def run(
+    input_csv: Path, limit: int | None, concurrency: int, no_cache: bool, only: str | None, demo_mode: bool = False
+) -> None:
     rows = load_requests(input_csv)
     if only:
-        wanted = {i.strip() for i in only.split(",")}
+        wanted = {i.strip() for i in only.split(",") if i.strip()}
         rows = [r for r in rows if r["id"] in wanted]
+        unknown = wanted - {r["id"] for r in rows}
+        if unknown or not rows:
+            raise ValueError(f"У {input_csv} немає id: {', '.join(sorted(unknown)) or only}")
     if limit:
         rows = rows[:limit]
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    if no_cache:
-        CACHE_FILE.unlink(missing_ok=True)
-        DEDUP_CACHE_FILE.unlink(missing_ok=True)
-    print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
 
-    results = await classify_all(rows, concurrency)
+    # Демо пише в окрему папку, щоб не затерти результат справжньої моделі.
+    out = OUTPUT_DIR / "demo" if demo_mode else OUTPUT_DIR
+    out.mkdir(parents=True, exist_ok=True)
+    if demo_mode:
+        print(f"ДЕМО: {len(rows)} запитів розбирають прості правила з demo.py, а не модель.")
+        results = [demo.classify(row) for row in rows]
+        groups, complete = demo.duplicate_groups(results), True
+        source = "Демо: поля заповнили прості правила з `demo.py`, а не мовна модель."
+    else:
+        get_client()  # без ключа зупиняємось тут, до запису файлів
+        print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
+        results = await classify_all(rows, concurrency, no_cache)
+        if all(r.processing_status is ProcessingStatus.FALLBACK for r in results):
+            # Хибний ключ чи модель сюди не доходять, їх зупиняє SetupError. Коли все одно
+            # падають геть усі рядки, це майже завжди вичерпана квота або мережа.
+            # Файли не чіпаємо, щоб не затерти результат попереднього прогону.
+            raise RuntimeError(
+                f"Жоден запит не класифіковано, файли в {out} не змінено. Перша помилка:\n"
+                f"   {results[0].error}\n   Перевір мережу, квоту ключа і RPM у .env."
+            )
+        print("Шукаю дублікати...")
+        groups, complete = await dedup_groups(results, no_cache)
+        source = f"Модель: `{MODEL}`, промпт {PROMPT_VERSION}."
 
-    print("Шукаю дублікати...")
-    apply_duplicate_groups(results, await dedup_groups(results))
-
+    apply_duplicate_groups(results, groups)
     payload = [r.model_dump(mode="json") for r in results]
-    (OUTPUT_DIR / "output.json").write_text(
+    (out / "output.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    (OUTPUT_DIR / "report.md").write_text(build_report(results), encoding="utf-8")
-    (OUTPUT_DIR / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
+    (out / "report.md").write_text(build_report(results, source, complete), encoding="utf-8")
+    (out / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
-    if results and failed == len(results):
-        # Коли падають геть усі рядки — це не «модель сьогодні не в гуморі»,
-        # а майже завжди конфіг: не той ключ, недоступна модель, вичерпана квота.
-        first = next(r.error for r in results)
-        print(f"\n!! Жоден запит не класифіковано. Перша помилка:\n   {first}\n"
-              f"   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env.")
-    print(
-        f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.\n"
-        f"Токени: {usage['prompt']} вхідних + {usage['output']} вихідних "
-        f"за {usage['calls']} викликів.\n"
-        f"Файли: {OUTPUT_DIR}/output.json, report.md, report.csv"
-    )
+    print(f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.")
+    if not demo_mode:
+        print(f"Токени: {usage['prompt']} вхідних + {usage['output']} вихідних за {usage['calls']} викликів.")
+    print(f"Файли: {out.as_posix()}/output.json, report.md, report.csv")
 
+    if demo_mode:
+        return  # правила не мають права переписати справжню таблицю чи писати в чат
     write_to_sheet(results)
     send_telegram_digest(results)
 
 
 def main() -> None:
+    # Windows без цього пише в канал чи файл своїм кодуванням, і кирилиця псується.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Тріаж вхідних запитів до AI-юніту")
     parser.add_argument("--input", type=Path, default=Path("input_requests.csv"))
     parser.add_argument("--limit", type=int, default=None, help="обробити лише перші N рядків")
     parser.add_argument(
         "--concurrency",
         type=int,
-        default=int(os.getenv("CONCURRENCY", "5")),
+        default=os.getenv("CONCURRENCY") or "5",  # рядок: нечислове значення argparse пояснить сам
         help="скільки запитів до LLM одночасно",
     )
     parser.add_argument(
-        "--no-cache", action="store_true", help="почати з нуля, ігноруючи output/cache.jsonl"
+        "--no-cache", action="store_true", help="спитати модель ще раз, а не брати відповіді з output/cache.jsonl"
     )
     parser.add_argument(
         "--only", help="обробити лише вказані id через кому, напр. REQ-002,REQ-017"
     )
+    parser.add_argument(
+        "--demo", action="store_true", help="без ключа: прості правила замість моделі, результат в output/demo"
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache, args.only))
+    try:
+        asyncio.run(run(args.input, args.limit, args.concurrency, args.no_cache, args.only, args.demo))
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit(f"Помилка: {e}")
 
 
 if __name__ == "__main__":

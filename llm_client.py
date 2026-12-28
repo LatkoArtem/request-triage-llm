@@ -4,11 +4,13 @@
 Ключові рішення:
 - schema-constrained generation (response_schema): API сам відхиляє відповідь
   неправильної форми, тому нам не треба вигрібати JSON регулярками;
-- temperature=0: класифікація — не творча задача, недетермінізм тут шкодить;
-- ретраї з backoff на транзієнтні помилки (429 на free tier — це норма),
-  і один повторний прохід, якщо pydantic усе ж не прийняв відповідь;
+- до трьох спроб із backoff, якщо квоту вичерпано (429), впала мережа або
+  сервер, чи pydantic не прийняв відповідь. Решта 4xx повтором не лікується,
+  тому спроба одна;
 - після цього — fallback-запис, а не виняток: один поганий рядок не має
-  валити весь батч.
+  валити весь батч. Виняток лише SetupError: з хибним ключем чи моделлю впаде
+  кожен рядок, тому прогін зупиняється на першому. Пошук дублікатів
+  повторюється так само, а його остаточний збій видно у звіті.
 """
 
 import asyncio
@@ -19,7 +21,7 @@ from collections import deque
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 from schema import ClassifiedRequest, RequestAnalysis, fallback_request
@@ -38,7 +40,8 @@ try:
 except ImportError:
     pass
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+# "or", а не другий аргумент getenv: порожній рядок у .env теж означає типове значення.
+MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"
 MAX_ATTEMPTS = 3
 
 # Версія промпту входить у ключ кешу. Поки вона не змінена після правки
@@ -56,7 +59,8 @@ def get_client() -> genai.Client:
         if not api_key:
             raise RuntimeError(
                 "GEMINI_API_KEY не заданий. Ключ береться в Google AI Studio "
-                "і вписується у файл .env — шаблон лежить у .env.example"
+                "і вписується у файл .env — шаблон лежить у .env.example. "
+                "Подивитись без ключа: python main.py --demo"
             )
         _client = genai.Client(api_key=api_key)
     return _client
@@ -137,15 +141,26 @@ USER_TEMPLATE = """\
 \"\"\"
 """
 
+# temperature тут навмисно немає: для Gemini 3.5 Flash і новіших параметр застарів,
+# і документація просить прибрати його з усіх запитів:
+# https://aistudio.google.com/docs/whats-new-gemini-3.6
 _CONFIG = types.GenerateContentConfig(
     system_instruction=SYSTEM_PROMPT,
     response_mime_type="application/json",
     response_schema=RequestAnalysis,
-    temperature=0.0,
 )
 
-# Скільки токенів спалив прогін — щоб у README були реальні цифри, а не здогадки.
+# Скільки токенів спалив прогін.
 usage = {"prompt": 0, "output": 0, "calls": 0}
+
+
+def _count_usage(resp: types.GenerateContentResponse) -> None:
+    meta = resp.usage_metadata
+    if meta:
+        usage["prompt"] += meta.prompt_token_count or 0
+        # Міркування моделі оплачуються як вихідні токени, але лежать в окремому полі.
+        usage["output"] += (meta.candidates_token_count or 0) + (meta.thoughts_token_count or 0)
+        usage["calls"] += 1
 
 
 class _RpmLimiter:
@@ -182,23 +197,33 @@ class _RpmLimiter:
                 await asyncio.sleep(60 - (now - self._calls[0]) + 0.05)
 
 
-limiter = _RpmLimiter(int(os.getenv("RPM", "15")))
+limiter = _RpmLimiter(int(os.getenv("RPM") or 15))
 
 
-def _is_transient(exc: Exception) -> bool:
+def _is_permanent(exc: Exception) -> bool:
+    return isinstance(exc, errors.ClientError) and exc.code not in (408, 429)
+
+
+class SetupError(RuntimeError):
+    """Google відхилив ключ, доступ, оплату чи модель. Наступні запити впадуть так само."""
+
+
+def _is_setup_error(exc: Exception) -> bool:
+    # Коди: https://aistudio.google.com/docs/api-errors. Хибний ключ приходить і як 401,
+    # і як 400 «API key not valid», а звичайний 400 стосується лише одного запиту.
+    if not isinstance(exc, errors.ClientError):
+        return False
     text = str(exc).lower()
-    return any(m in text for m in ("429", "resource_exhausted", "500", "503", "unavailable", "timeout", "deadline"))
+    return exc.code in (401, 402, 403, 404) or "api key" in text or "failed_precondition" in text
 
 
-async def _generate(prompt: str) -> RequestAnalysis:
+async def _generate(prompt: str, config: types.GenerateContentConfig = _CONFIG) -> BaseModel:
+    """Один виклик моделі. Повертає об'єкт класу config.response_schema."""
     await limiter.acquire()
     resp = await get_client().aio.models.generate_content(
-        model=MODEL, contents=prompt, config=_CONFIG
+        model=MODEL, contents=prompt, config=config
     )
-    if resp.usage_metadata:
-        usage["prompt"] += resp.usage_metadata.prompt_token_count or 0
-        usage["output"] += resp.usage_metadata.candidates_token_count or 0
-        usage["calls"] += 1
+    _count_usage(resp)
 
     # .parsed вже провалідований SDK через response_schema; якщо він None
     # (обрізана відповідь, safety-блок) — парсимо текст самі й даємо pydantic
@@ -207,11 +232,29 @@ async def _generate(prompt: str) -> RequestAnalysis:
         return resp.parsed
     if not resp.text:
         raise ValueError("порожня відповідь моделі")
-    return RequestAnalysis.model_validate_json(resp.text)
+    return config.response_schema.model_validate_json(resp.text)
+
+
+async def _with_retries(*args) -> BaseModel:
+    """_generate до трьох разів. Якщо не вийшло, кидає останню помилку або SetupError."""
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            return await _generate(*args)
+        except Exception as e:  # мережа, rate limit, safety-блок, невалідна структура
+            if _is_setup_error(e):
+                raise SetupError(
+                    "Gemini не приймає ключ або модель, прогін зупинено. Файли попереднього прогону не змінено.\n"
+                    f"   {e}\n   Перевір GEMINI_API_KEY і GEMINI_MODEL={MODEL} у .env."
+                ) from e
+            if _is_permanent(e) or attempt == MAX_ATTEMPTS - 1:
+                raise
+        # Експоненційний backoff + джитер: під час 429 усі задачі інакше
+        # прокидаються одночасно і знову вбивають квоту.
+        await asyncio.sleep(2**attempt + random.random())
 
 
 async def classify_request(row: dict) -> ClassifiedRequest:
-    """Класифікує один рядок CSV. Ніколи не кидає виняток — у гіршому разі fallback."""
+    """Класифікує один рядок CSV. Кидає лише SetupError, решта збоїв стає fallback-записом."""
     prompt = USER_TEMPLATE.format(
         request_id=row["id"],
         channel=row.get("channel", "?"),
@@ -219,33 +262,24 @@ async def classify_request(row: dict) -> ClassifiedRequest:
         raw_text=(row.get("raw_text") or "").strip() or "[порожнє повідомлення]",
     )
 
-    last_error = "невідома помилка"
-    for attempt in range(MAX_ATTEMPTS):
-        try:
-            analysis = await _generate(prompt)
-            # dict(model), а не model_dump(): останній прогнав би поля через
-            # field_serializer і перетворив "не визначено" на None, який
-            # конструктор ClassifiedRequest вже не прийме.
-            return ClassifiedRequest(
-                **dict(analysis),
-                id=row["id"],
-                channel=row.get("channel", ""),
-                timestamp=row.get("timestamp", ""),
-                raw_text=row.get("raw_text", ""),
-            )
-        except ValidationError as e:
-            last_error = f"невалідна структура: {e.errors()[0]['msg'] if e.errors() else e}"
-        except Exception as e:  # мережа, rate limit, safety-блок
-            last_error = f"{type(e).__name__}: {e}"
-            if not _is_transient(e) and attempt == MAX_ATTEMPTS - 1:
-                break
-
-        if attempt < MAX_ATTEMPTS - 1:
-            # Експоненційний backoff + джитер: під час 429 усі задачі інакше
-            # прокидаються одночасно і знову вбивають квоту.
-            await asyncio.sleep(2**attempt + random.random())
-
-    return fallback_request(row, last_error)
+    try:
+        analysis = await _with_retries(prompt)
+        # dict(model), а не model_dump(): останній прогнав би поля через
+        # field_serializer і перетворив "не визначено" на None, який
+        # конструктор ClassifiedRequest вже не прийме.
+        return ClassifiedRequest(
+            **dict(analysis),
+            id=row["id"],
+            channel=row.get("channel", ""),
+            timestamp=row.get("timestamp", ""),
+            raw_text=row.get("raw_text", ""),
+        )
+    except SetupError:
+        raise
+    except ValidationError as e:
+        return fallback_request(row, f"невалідна структура: {e.errors()[0]['msg'] if e.errors() else e}")
+    except Exception as e:
+        return fallback_request(row, f"{type(e).__name__}: {e}")
 
 
 # --- Другий прохід: дедуплікація --------------------------------------------
@@ -282,27 +316,20 @@ _DEDUP_CHUNK = 150
 _DEDUP_CONFIG = types.GenerateContentConfig(
     response_mime_type="application/json",
     response_schema=_DuplicateGroups,
-    temperature=0.0,
 )
 
 
 async def _dedup_chunk(chunk: list[ClassifiedRequest]) -> list[list[str]]:
     listing = "\n".join(f"{r.id}: {r.short_summary}" for r in chunk)
-    await limiter.acquire()
-    resp = await get_client().aio.models.generate_content(
-        model=MODEL, contents=_DEDUP_PROMPT.format(listing=listing), config=_DEDUP_CONFIG
-    )
-    if resp.usage_metadata:
-        usage["prompt"] += resp.usage_metadata.prompt_token_count or 0
-        usage["output"] += resp.usage_metadata.candidates_token_count or 0
-        usage["calls"] += 1
-    groups = resp.parsed or _DuplicateGroups.model_validate_json(resp.text or "{}")
-    return [g.request_ids for g in groups.groups]
+    answer = await _with_retries(_DEDUP_PROMPT.format(listing=listing), _DEDUP_CONFIG)
+    return [g.request_ids for g in answer.groups]
 
 
-async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[str]]:
+async def find_duplicate_groups(results: list[ClassifiedRequest]) -> tuple[list[list[str]], bool]:
     """
-    Шукає групи запитів, які просять одне й те саме.
+    Шукає групи запитів, які просять одне й те саме. Друге значення — чи
+    пройшли всі чанки: без нього порожній список після збою не відрізнити
+    від «дублікатів немає».
 
     Ріжемо на чанки: весь інбокс в одному промпті — це і вихід за контекст на
     великих обсягах, і падіння якості (у списку на тисячі рядків модель
@@ -310,8 +337,9 @@ async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[s
     не знайдуться. Вхідний порядок тут допомагає — схожі запити зазвичай
     приходять близько в часі, а отже і в сусідніх рядках CSV.
 
-    Помилка на цьому кроці не критична: основний результат уже є, тому просто
-    пропускаємо чанк і йдемо далі, а не валимо прогін.
+    Помилка на цьому кроці не критична: основний результат уже є, тому після
+    трьох спроб пропускаємо чанк і йдемо далі, а не валимо прогін. SetupError
+    зупиняє його й тут: готові відповіді вже в кеші, а старі файли цілі.
     """
     chunks = [results[i : i + _DEDUP_CHUNK] for i in range(0, len(results), _DEDUP_CHUNK)]
     outcomes = await asyncio.gather(
@@ -320,11 +348,13 @@ async def find_duplicate_groups(results: list[ClassifiedRequest]) -> list[list[s
 
     groups = []
     for outcome in outcomes:
+        if isinstance(outcome, SetupError):
+            raise outcome
         if isinstance(outcome, BaseException):
             print(f"  ! чанк дедуплікації пропущено: {type(outcome).__name__}: {outcome}")
             continue
         groups.extend(outcome)
-    return groups
+    return groups, not any(isinstance(o, BaseException) for o in outcomes)
 
 
 def apply_duplicate_groups(results: list[ClassifiedRequest], groups: list[list[str]]) -> None:

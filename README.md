@@ -1,480 +1,194 @@
-# request-triage-llm
+<p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/header.webp">
+  <img src="assets/header-motion.webp" alt="Request Triage: a radio telescope drawn with the project's own code" width="100%">
+</picture>
+</p>
 
-Сервіс, який читає довільні запити від внутрішніх команд (Slack/Telegram/Email)
-і структурує їх через LLM: категорія, відділ-замовник, пріоритет, суть, конкретні
-дії, чи потрібне уточнення.
+Reads a CSV of free-form messages, as people write them in Slack, Telegram and email, and gives each one a category, a department, a priority and a list of actions. It is for an internal team that gets requests from everyone else and has to decide what to do first. A Gemini model reads the messages, the code checks its answers.
 
-Тестове завдання — Junior/Junior+ AI Engineer, Netpeak (AI Solutions).
+This is a test assignment for an AI Engineer position. The messages, the prompt, the reports and the comments in the code are in Ukrainian. With `--demo` it runs without a key, and simple keyword rules stand in for the model.
 
-Модель — `gemini-3.6-flash` через `google-genai` зі structured output.
+| Same as my label | Gemini, saved run | Demo rules | One label for all |
+|---|---|---|---|
+| Category | 17/18 | 17/18 | 7/18 |
+| Department | 18/18 | 18/18 | 4/18 |
+| Priority | 18/18 | 18/18 | 8/18 |
+| Needs clarification | 18/18 | 17/18 | 15/18 |
 
-### Чому саме ця модель
+The demo rules are keywords written for these same messages. They score almost the same as Gemini, so this set does not show what the model is worth. The last column gives every message the most common label. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
 
-Перше, у що я вперся на реальному ключі: `gemini-2.5-flash` (з якого я починав)
-віддає 404 — «no longer available to new users». Тобто на нових ключах його вже
-не видають, і дефолт довелось міняти. Мораль загальніша за конкретну модель:
-хардкодити версію в код не варто, тому вона в `GEMINI_MODEL`, а список
-доступних саме твоєму ключу моделей завжди можна отримати так:
+The first eight messages of the saved run in a Google Sheet, one row per message, in Ukrainian:
 
-```bash
-python -c "from dotenv import load_dotenv; load_dotenv(); from llm_client import get_client; \
-[print(m.name) for m in get_client().models.list() if 'generateContent' in (m.supported_actions or [])]"
+<img src="assets/screens/sheet.webp" alt="Google Sheet filled by the saved run: eight messages, each with its channel, time, category, department, priority, deadline and a one-sentence summary in Ukrainian" width="100%">
+
+<img src="assets/divider.webp" alt="" width="100%">
+
+## One request, start to finish
+
+```mermaid
+flowchart LR
+  A["Messages<br/>CSV"]:::warm --> B["Gemini<br/>or demo rules"]:::soft --> C["Checks<br/>Pydantic, retries"]:::soft --> D["Duplicates<br/>second pass"]:::soft --> E["Tickets<br/>and a report"]:::cool
+  E ~~~ F[" "]:::gap ~~~ G[" "]:::gap
+  classDef warm fill:#0C0F18,stroke:#FF4A1C,color:#F4F6FF
+  classDef soft fill:#0C0F18,stroke:#FFB35C,color:#F4F6FF
+  classDef cool fill:#0C0F18,stroke:#2F6BFF,color:#F4F6FF
+  classDef gap fill:none,stroke:none
 ```
 
-З того, що реально відповідає на безкоштовному ключі, для цієї задачі притомні
-варіанти — `gemini-3.6-flash`, `gemini-3.5-flash` і `gemini-3.1-flash-lite`.
-Взяв `gemini-3.6-flash`: тріаж — це класифікація за жорсткою схемою, тут не
-потрібен pro-клас, а flash дешевший і швидший при тій самій якості на такому
-завданні. `flash-lite` має сенс, якщо обсяг виросте і вартість почне тиснути —
-міняється одним рядком в `.env`, без правок коду.
+The program reads the messages from the CSV and sends each one to the model in its own call. It checks the shape of every answer and asks again if the answer is broken. One more call reads all the summaries and finds people who ask for the same thing. Then the tickets and a report are written to `output`.
 
-Дрібниця, але чесніше сказати: закомічений `output/` згенеровано на
-`gemini-3.5-flash`, а не на дефолтному `3.6-flash`, і промптом версії `v2`,
-а не поточним `v3`. Причина в обох випадках одна — добова квота безкоштовного
-тіру (20 запитів на модель) на той момент була вичерпана, а повний прогін
-коштує 19 викликів. Виправлення `v3` стосується єдиного поля в єдиному запиті
-(`mentioned_deadline` у `REQ-014`, див. секцію про перевірку якості) і
-перевірене точково; повний перепрогін чекає на оновлення квоти.
+Message `REQ-005` from Telegram. In English: "URGENT. By tonight we need a list of all counterparties with spending over 50k in May, accounting asks for it urgently. Can you do it fast?"
 
-## Що на виході
-
-Після прогону в `output/` з'являється:
-
-- `output.json` — повний структурований результат по всіх запитах;
-- `report.md` — агрегати: по категоріях, пріоритетах, відділах, плюс окремі
-  секції «потребують уточнення» (з готовими питаннями), «високий пріоритет»,
-  «схоже на дублікати», «низька впевненість моделі» і «помилки обробки»;
-- `report.csv` — те саме таблицею, якщо комусь зручніше в Excel.
-
-Результат прогону на `input_requests.csv` закомічений у репозиторій, тож його
-видно і без свого ключа.
-
-### Як виглядає результат
-
-Google Sheet заповнюється тим самим набором полів, що й `report.csv` — щоб
-результат можна було відкрити, відсортувати за пріоритетом і роздати по
-відділах без жодного розробника:
-
-![Результат у Google Sheets](docs/google-sheet.png)
-
-Telegram-дайджест — навпаки, максимально стиснутий: розподіл по категоріях,
-що горить і що потребує уточнення. Це те, що людина читає з телефона,
-а не таблиця:
-
-![Дайджест у Telegram](docs/telegram-digest.png)
-
-## Як це перевірити
-
-Найшвидший шлях — взагалі нічого не запускати: `output/output.json`,
-`output/report.md` і `output/report.csv` закомічені, це справжній результат
-прогону на `input_requests.csv`.
-
-Якщо запускати, то так:
-
-```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-python test_pipeline.py     # 13 перевірок логіки — без мережі й без ключа
-
-cp .env.example .env        # далі потрібен GEMINI_API_KEY з Google AI Studio
-python main.py              # повний прогін: 18 запитів, ~2 хвилини
-python evaluate.py          # точність проти ручного еталона eval_gold.csv
+```text
+ГОРИТЬ. Сьогодні до вечора треба вивантажити список усіх контрагентів з витратами
+понад 50к за травень, бухгалтерія просить терміново. можете швидко?
 ```
 
-`python test_pipeline.py` працює одразу після `pip install` — ключ для нього
-не потрібен. Це найшвидший спосіб переконатись, що код живий.
+Part of the saved answer in `output/output.json`: a report for the finance department, high priority, deadline "today by the evening".
 
-Один нюанс для повторного прогону: безкоштовний тір дає лише **20 запитів на
-добу на модель**, а один повний прогін — це 19 викликів. Другий прогін того
-самого дня піде з кешу (`output/cache.jsonl`) і не витратить нічого; щоб
-змусити класифікувати наново, потрібен `--no-cache` і, найімовірніше,
-інша модель у `GEMINI_MODEL` — квота рахується окремо для кожної.
+```json
+{
+  "category": "звіт/аналітика",
+  "target_department": "фінанси/бухгалтерія",
+  "requested_actions": ["вивантажити список усіх контрагентів з витратами понад 50к за травень"],
+  "mentioned_deadline": "Сьогодні до вечора",
+  "priority": "high",
+  "needs_clarification": false,
+  "confidence": 1.0
+}
+```
 
-## Встановлення
+The search for duplicates is a separate step for a reason. `REQ-013` asks for "the same Google Ads report" as a colleague, and only a look at all the messages shows that this is `REQ-001`.
+
+The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
+
+## What comes out
+
+| File | What is in it |
+|---|---|
+| `output/output.json` | every field of every message |
+| `output/report.csv` | the main fields as a table for Excel, without the text of the message |
+| `output/report.md` | totals, urgent messages, questions to ask, possible duplicates, suspicious answers |
+
+The same table can go to a Google Sheet, and a short digest to Telegram. This is the end of the digest sent after the saved run, with three urgent messages and three that need a question first:
+
+<img src="assets/screens/telegram.webp" alt="Telegram message in Ukrainian: three urgent requests, REQ-005, REQ-007 and REQ-017, and three that need clarification, REQ-002, REQ-011 and REQ-014" width="100%">
+
+Some fields need a word of explanation:
+
+- `target_department` comes from a fixed list. With free text the same department could come back as "Sales" and "sales team", and the totals would fall apart.
+- `clarifying_questions` go with every vague message. For "guys, need a bot" the model writes what to ask, so the ticket can go back at once.
+- `mentioned_deadline` is a quote, not a date. "By the end of the month" stays as it was written.
+- `priority_reason` explains the priority in one sentence, so a person can disagree with it.
+
+## When the model is wrong
+
+- **The answer has a wrong shape.** Gemini gets the schema with the request, and Pydantic checks the answer again. After a cut-off or empty answer, a used-up quota or a server error the request is repeated, up to three attempts in total, with growing pauses.
+- **Google refuses the key or the model.** Every other message would fail the same way, so the run stops at the first refusal, shows the reason and keeps the files of the previous run.
+- **One message still fails.** It stays in the output with the status `fallback`, the error and a note that a person has to read it. The search for duplicates leaves it out. The next run tries it again.
+- **The search for duplicates fails.** It gets the same three attempts. After that the tickets are saved without links between them, and the report says that the search did not finish. The next run repeats only this step.
+- **Every message fails**, for example because the quota is used up. The program stops with the reason and keeps the files of the previous run.
+- **The model is not sure.** Answers with a confidence under 0.6 get their own section in the report. In the saved run these were "guys, need a bot" and "we would like some table".
+- **The answer contradicts itself.** Rules look for a vague message without questions, a clear one without actions, an out-of-scope one with high priority, a deadline with low priority, and duplicates in different categories. In the saved run they found that "not urgent" was stored as a deadline. The prompt was corrected after that. They also flagged `REQ-001` and `REQ-013`, two duplicates in different categories. My labels have the same split, so the first table counts both as correct.
+
+## How good are the answers
+
+I labelled the 18 messages by hand in `eval_gold.csv`. `evaluate.py` compares four fields that can be right or wrong and prints every disagreement:
+
+<img src="assets/screens/evaluate.webp" alt="Output of python evaluate.py: category 17 of 18, department, priority and needs_clarification 18 of 18, and one disagreement about the category of REQ-006" width="100%">
+
+`REQ-006` asks for a service that summarises a weekly data export. My label is automation, the model says report. Both can be defended.
+
+The numbers are not accuracy on new messages, for three reasons:
+
+- Keyword rules written for these same messages score almost as well as the model. The set is too small and too familiar.
+- I wrote the labels after I had seen the answers of the model.
+- The prompt uses some of these messages as examples, `REQ-011` word for word.
+
+The set is useful for one thing: it shows when a change of the prompt breaks what worked before.
+
+**Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The answers themselves do not name the model, so [`output/README.md`](output/README.md) keeps these facts next to them. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
+
+**The messages.** The 18 messages in `input_requests.csv` are the sample for this assignment. They contain one first name, no surnames or contacts, and one link, to `example.com`. One message named a real company. That name is replaced with "our company" in the input and in the saved answers, the model saw the original.
+
+## Run it
+
+You need Python 3.12. The demo needs no key and sends nothing anywhere:
 
 ```bash
+git clone https://github.com/LatkoArtem/request-triage-llm
+cd request-triage-llm
 python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env           # і вписати GEMINI_API_KEY
+python main.py --demo
+python evaluate.py output/demo/output.json
 ```
 
-Ключ безкоштовно береться в [Google AI Studio](https://aistudio.google.com/apikey).
-Безкоштовного тіру на 18 запитів вистачає з великим запасом.
+The result is in `output/demo`. The report says at the top that rules made it. This is a report for four of the messages, rendered in a browser:
 
-## Запуск
+<img src="assets/screens/report.webp" alt="Demo report in Ukrainian for four messages: a note that rules and not a model filled the fields, totals, one vague message with two questions, one urgent message, one pair of duplicates" width="100%">
+
+### With the model
+
+Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. A key is free in [Google AI Studio](https://aistudio.google.com/apikey). Google [uses what you send with a free key](https://aistudio.google.com/docs/pricing) to improve its products, so do not send real internal messages with it.
 
 ```bash
-python main.py                            # усе з input_requests.csv
-python main.py --limit 3                  # кілька рядків, щоб перевірити ключ
-python main.py --only REQ-002,REQ-017     # прицільно окремі id
-python main.py --no-cache                 # ігнорувати output/cache.jsonl
-python main.py --input my_inbox.csv
+python main.py
+python evaluate.py
 ```
 
-Повторний запуск бере вже класифіковані запити з `output/cache.jsonl` і не
-платить за них удруге — під безкоштовну квоту (20 запитів на добу на модель)
-без цього працювати практично неможливо. `--only` з тієї ж опери: коли
-підкручуєш промпт, немає сенсу щоразу проганяти весь файл.
+This writes over the saved run in `output`. `git checkout output` brings it back. A full run is 19 calls, or more if some have to be repeated. Finished answers are kept in two cache files in `output`, so a second run does not pay for them again. If you change the text, the channel or the time of a message, the model is asked about it again.
 
-Офлайн-перевірка логіки — без мережі й без ключа:
+| Option | What it does |
+|---|---|
+| `--input my.csv` | reads your own file: UTF-8, commas, columns `id` and `raw_text`, optional `channel` and `timestamp` |
+| `--limit 3` | only the first three messages |
+| `--only REQ-002,REQ-017` | only these messages |
+| `--no-cache` | asks the model again about the chosen messages, the cache keeps its answers about the others |
 
-```bash
-python test_pipeline.py
-```
+The files in `output` and the Google Sheet hold only the messages of the last run with the model. After `--limit` or `--only`, run `python main.py` without options to get all of them again. It asks the model only about messages that are not in the cache.
 
-## Як я перевіряю, що модель класифікує правильно
+`.env.example` explains the other variables: `GEMINI_MODEL`, `CONCURRENCY`, `RPM`, and the settings of Google Sheets and Telegram. Both stay off until you fill them in. Every run with the model clears the first sheet of the spreadsheet before it writes.
 
-Це найважче питання в усій задачі, бо «виглядає нормально» — не метрика.
-Перевірка тут на трьох рівнях, і вони відповідають на різні питання.
-
-**Чи не зламана механіка** — `python test_pipeline.py`, 12 перевірок без мережі
-й без ключа: серіалізація схеми, агрегати звіту, поведінка на невалідній
-відповіді моделі, ретрай на 429, те що `output.json` читається назад у модель.
-Ці тести нічого не знають про зміст — вони ловлять регресії в коді.
-
-**Чи правильні самі класифікації** — `python evaluate.py`. Я вручну розмітив
-усі 18 запитів, читаючи `raw_text`, і поклав розмітку в `eval_gold.csv`.
-Скрипт звіряє з нею вивід і друкує точність по кожному полю окремо плюс
-повний список розбіжностей. Останній прогін:
-
-```
-  category               17/18     94%
-  target_department      18/18    100%
-  priority               18/18    100%
-  needs_clarification    18/18    100%
-
-  усі чотири поля разом  17/18     94%
-
-Розбіжності (1):
-  REQ-006 · category: еталон «автоматизація» -> модель «звіт/аналітика»
-```
-
-Одна-єдина розбіжність, і та спірна: `REQ-006` просить сервіс, який робить
-текстове саммарі щотижневого експорту з BigQuery. Я вважаю ядром задачі
-створення сервісу («автоматизація»), модель — його результат («звіт/аналітика»).
-Тут немає очевидно правильної відповіді, і це саме та межа, де двоє людей
-теж розійшлися б. Важливіше інше: жодної помилки, де модель не вловила б суть
-запиту, немає — усі відділи, пріоритети і всі три «потребує уточнення»
-збіглися.
-
-Порівнюються тільки поля, де взагалі існує однозначна правильна відповідь.
-`short_summary` так не оцінити: єдиного правильного формулювання не буває,
-а автоматична метрика на ньому міряла б збіг слів, а не збіг змісту.
-
-**Чи не помиляється модель мовчки** — поле `confidence` у кожному записі.
-Все, що нижче 0.6, виноситься в звіт окремою секцією. У цьому прогоні туди
-потрапили `REQ-002` («хлопці треба бот») і `REQ-011` («нам би табличку якусь»)
-з 0.40 — рівно ті два запити, які об'єктивно неможливо класифікувати впевнено.
-Тобто модель не просто вгадала, вона ще й правильно показала, де саме вона
-не впевнена.
-
-Чесне обмеження цієї перевірки: розмітку робив я, і робив після того, як уже
-бачив вивід моделі. Це знижує її незалежність — повністю чистий експеримент
-вимагав би розмітки наосліп, а ще краще двома людьми з підрахунком узгодженості
-між ними. На 18 запитах це надлишково, але на реальному впровадженні я б
-починав саме з цього.
-
-### А що робити, коли розмічати нікому
-
-Ручна розмітка не масштабується: на 18 запитах вона займає пів години, на
-тисячах її не буде ніколи. Тому вона тут — регресійний набір, а не спосіб
-контролю якості. Він маленький і стабільний, і його задача — ловити моменти,
-коли правка промпту непомітно ламає те, що раніше працювало.
-
-Постійний контроль якості має триматись на тому, що не потребує еталона.
-Один такий механізм уже в коді: секція **«Автоматичні перевірки»** у звіті.
-Це правила, які ловлять помилку з внутрішньої суперечності самого запису —
-без жодної розмітки і на будь-якому обсязі:
-
-- запит позначено як розмитий, але жодного уточнюючого питання не сформульовано;
-- запит взято в роботу як зрозумілий, але список дій порожній;
-- «поза скоупом» і одночасно високий пріоритет;
-- вказано дедлайн, але пріоритет `low`;
-- два запити визнані дублікатами, але класифіковані в різні категорії.
-
-Це не оцінка правильності: відсутність суперечностей не означає, що
-класифікація вірна. Але кожне спрацювання — майже напевно дефект. І воно
-одразу себе виправдало. На першому ж прогоні правила знайшли те, чого ручний
-еталон не бачив у принципі: у `REQ-014` («є ідея, гляньте, **не горить**»)
-модель поклала «не горить» у поле `mentioned_deadline`. Тобто сплутала маркер
-терміновості з самим строком. `eval_gold.csv` це пропустив би завжди, бо він
-звіряє лише чотири поля. Промпт після цього виправлено — фраза-оцінка
-терміновості більше не потрапляє в дедлайн.
-
-Другий механізм, теж уже в коді — **`confidence` як черга на ручний розбір**.
-Все нижче 0.6 виноситься окремою секцією. Це перевертає задачу: замість
-«перевірити все» — «перевірити те, де модель сама зізналась, що не впевнена».
-На цих даних туди потрапили рівно два справді неоднозначні запити.
-
-Чого не робив, але робив би на реальному впровадженні, у порядку віддачі:
-
-1. **Розмітка з виправлень, а не з розмітки.** Коли тріаж пише в трекер задач,
-   а людина міняє там категорію чи пріоритет — це і є еталон, отриманий
-   безкоштовно. Треба лише логувати виправлення. Через місяць роботи це
-   набагато більший і чесніший набір, ніж будь-що розмічене спеціально.
-2. **Вибіркові аудити.** 5% запитів на тиждень дивиться людина. Дешево,
-   і дає оцінку точності, яка не деградує разом із моделлю.
-3. **Self-consistency.** Той самий запит класифікується двічі; розбіжність —
-   сигнал, що випадок межовий. Коштує рівно вдвічі дорожче, тому має сенс
-   не на всьому потоці, а на тому, що вже відфільтрував низький `confidence`.
-4. **LLM-as-judge.** Друга модель перевіряє рішення першої. Дає найбільше,
-   але й найлегше створює ілюзію контролю: судді властиві ті самі упередження,
-   що й підсудному, тому без прив'язки до реальних виправлень з пункту 1
-   я б на це не покладався.
-
-### Docker
+### With Docker
 
 ```bash
 docker build -t request-triage .
+docker run --rm request-triage --demo
+```
+
+For a run with the model, pass the key and keep the results outside the container:
+
+```bash
+export MSYS_NO_PATHCONV=1  # only Git Bash on Windows needs this line
 docker run --rm --env-file .env -v "$PWD/output:/app/output" request-triage
 ```
 
-`output/` монтується томом — інакше результат помре разом із контейнером,
-і кеш теж, тобто кожен запуск платив би за все наново.
+The image does not contain `credentials.json`. For Google Sheets add `-v "$PWD/credentials.json:/app/credentials.json:ro"`.
 
-`credentials.json` в образ навмисно не копіюється (він у `.dockerignore`):
-запікати секрет у шар образу — найпростіший спосіб потім випадково його
-опублікувати. Якщо потрібен ще й Google Sheets, ключ підкидається томом:
+## Tests
 
 ```bash
-docker run --rm --env-file .env \
-  -v "$PWD/output:/app/output" \
-  -v "$PWD/credentials.json:/app/credentials.json:ro" \
-  request-triage
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Без цього тому все інше працює як звичайно, а Sheets просто пропускаються
-з повідомленням у консоль.
+The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the numbers in the first table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
 
-## Env-змінні
+What was checked and how:
 
-| Змінна | Обов'язкова | Що робить |
-|---|---|---|
-| `GEMINI_API_KEY` | так | ключ з AI Studio |
-| `GEMINI_MODEL` | ні | за замовчуванням `gemini-3.6-flash` |
-| `CONCURRENCY` | ні | скільки запитів до LLM одночасно, дефолт 5 |
-| `GOOGLE_SHEET_ID` | ні | якщо заданий — результат ще й пишеться в Google Sheet |
-| `GOOGLE_CREDENTIALS_FILE` | ні | шлях до service-account JSON, дефолт `credentials.json` |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | ні | якщо задані обидва — після прогону летить дайджест |
+- The demo: on a clean copy, in Docker and in the tests.
+- The evaluation: on a clean copy and in the tests.
+- Requests to Gemini, Google Sheets and Telegram: for this version only against stubs in the tests.
+- With the real services: only the version of August 2026. The saved run and the pictures of the sheet and the digest come from it.
 
-Обидві опційні інтеграції вмикаються самим фактом наявності змінних. Не задав —
-пайплайн просто їх пропускає, нічого не падає. Помилка в інтеграції теж нічого
-не валить: файли в `output/` на цей момент уже записані, і недоставлений
-дайджест — не привід втратити результат прогону.
+## What it does not do yet
 
-Для Telegram: токен береться в @BotFather, `chat_id` — у @userinfobot. Боту
-треба один раз написати `/start`, інакше він не має права надсилати тобі
-повідомлення і впаде на 403.
-
-Для Google Sheets треба створити service account у Google Cloud, ввімкнути
-Sheets API, покласти його JSON-ключ поруч як `credentials.json` і **дати цьому
-service-акаунту доступ на редагування таблиці** (шарити на email виду
-`...@....iam.gserviceaccount.com`) — це найчастіша причина 403 на цьому кроці.
-
-`.env` і `credentials.json` у `.gitignore`, у репозиторій не потрапляють.
-
-## Схема даних
-
-Шість обов'язкових полів із ТЗ на місці. Що я змінив і чому:
-
-**`target_department` — enum, а не вільний рядок.** Це найважливіша зміна.
-На вільному рядку модель для одного й того самого відділу видає «Продажі»,
-«відділ продажів» і «Sales» — і агрегат у звіті розсипається на три рядки по
-одиниці замість одного по три. Контрольований словник (маркетинг, продажі,
-аналітика, PM, HR, SMM, контент, фінанси/бухгалтерія, підтримка/IT) вирішує це
-на рівні API: модель фізично не може повернути щось поза списком. Вимога ТЗ
-«або null, якщо не зрозуміло» збережена — усередині це окреме значення
-`не визначено`, яке при серіалізації стає `null`. Так зроблено тому, що
-nullable enum у schema-constrained generation поводиться нестабільно, а
-одноденний баг у полі, за яким будується весь звіт, того не вартий.
-
-Далі — те, що я додав:
-
-**`clarifying_questions`** — `needs_clarification: true` без питань це не
-результат, а перекладання роботи назад на людину. Для `REQ-002` («хлопці треба
-бот») модель одразу формулює, що саме спитати в замовника, і тікет можна
-відправити назад одним повідомленням.
-
-**`mentioned_deadline`** — дослівний дедлайн із тексту («сьогодні до вечора»
-в `REQ-005`, «до кінця місяця» в `REQ-015`). Це головний драйвер пріоритету,
-і в одному реченні summary він губиться. Навмисно не нормалізую в дату:
-«до кінця місяця» без контексту в дату не перетворюється чесно, а вигаданий
-дедлайн гірший за відсутній.
-
-**`priority_reason`** — пріоритет найсуб'єктивніше поле зі всіх, і саме до нього
-буде найбільше питань від замовників. Одне речення обґрунтування робить його
-перевірюваним. Побічний ефект виявився цікавішим за основний: коли модель
-змушена аргументувати вибір у тій самій відповіді, сам вибір стає стабільнішим —
-менше «high» на емоційному тоні без дедлайну.
-
-**`confidence`** — поріг для ручного рев'ю. Частина запитів об'єктивно
-неоднозначна: `REQ-016` («це баг чи так і має бути?») — це баг чи консультація,
-залежить від відповіді, якої в тексті немає. Все, що нижче 0.6, виноситься
-окремою секцією у звіт: краще чесний список сумнівних, ніж рівна впевненість
-скрізь.
-
-**`language`** — `REQ-006` написаний англійською з одним українським реченням.
-Це впливає на те, хто з команди відповідає, тож поле дешеве й корисне.
-
-**`related_request_ids`** — заповнюється другим проходом (див. нижче).
-
-**`processing_status` + `error`** — службові. Рядок, який не вдалось обробити,
-не має тихо зникнути з вивантаження чи прикинутись валідним результатом.
-
-Порядок полів у схемі теж не випадковий: `short_summary` і `requested_actions`
-стоять перед `priority`, щоб модель спочатку сформулювала суть, а вже потім
-оцінювала терміновість. Це той самий ефект, що й у `priority_reason`, тільки
-дешевший.
-
-## Як це працює
-
-1. **Класифікація.** Кожен рядок CSV → один виклик Gemini зі schema-constrained
-   generation (`response_schema` вказує на pydantic-модель). API сам відхиляє
-   відповідь неправильної форми, тому JSON не доводиться вигрібати регулярками.
-   `temperature=0`. Промпт містить явні правила розмежування категорій, правила
-   виведення пріоритету і кілька межових кейсів — без них модель стабільно
-   плутає «автоматизацію» з «інтеграцією» і вважає подяку запитом на роботу.
-2. **Дедуплікація.** Другий прохід: один виклик на весь батч, на вхід — список
-   `id: short_summary`. `REQ-013` явно просить той самий звіт по Google Ads, що
-   й `REQ-001`, але побачити це, класифікуючи запити поодинці, неможливо.
-   У реальному інбоксі одну задачу просять кілька людей із різних каналів, і це
-   рівно та робота, яку тріаж має знімати з людини.
-3. **Запис** у `output/`, потім (якщо налаштовано) Google Sheet і Telegram.
-
-Обробка асинхронна: `asyncio.gather` під семафором на `CONCURRENCY` задач.
-18 запитів проходять приблизно за час найповільнішого з них, а не за суму всіх.
-
-## Де рішення ламається / обмеження
-
-**Невалідний вивід LLM.** Три рівні захисту. Перший — `response_schema`:
-модель не може повернути категорію поза списком чи пріоритет «дуже високий».
-Другий — валідація pydantic на нашому боці, бо schema-constrained generation
-не рятує від обрізаної відповіді (модель уперлась в ліміт токенів),
-порожнього кандидата чи safety-блоку. Третій — до трьох спроб із
-експоненційним backoff і джитером; джитер тут не для краси, без нього при 429
-всі паралельні задачі прокидаються одночасно і знову вбивають квоту.
-
-Якщо всі спроби провалились, запит **не зникає і не кидає виняток**: у вивід
-іде запис із `processing_status: "fallback"`, `needs_clarification: true`,
-текстом помилки в полі `error` і `confidence: 0.0`. У звіті він потрапляє в
-окрему секцію «Помилки обробки — потрібен ручний розбір». Свідомо не роблю
-мовчазний дефолт на кшталт `category: "питання/консультація"` без позначки:
-тихо неправильна класифікація гірша за явно позначену помилку, бо її ніхто
-не піде перевіряти.
-
-Одне місце, де я свідомо не робив ретрай — дедуплікація. Якщо другий прохід
-впав, прогін продовжується без `related_request_ids` і пише про це в консоль.
-Дублікати — приємний бонус, а не причина втратити основний результат.
-
-**Великий обсяг.** На 18 запитах «працює» будь-що, тому цю частину я
-розбирав окремо: що зламається першим, якщо в CSV буде не 18 рядків, а 10 000.
-
-Впремось, у порядку появи, у три речі — і всі три закриті.
-
-*Rate limit.* І тут одразу неприємний сюрприз, на який я наштовхнувся вже під
-час прогону: у безкоштовного тіру ліміт не тільки на хвилину, а й **на добу —
-20 запитів на модель**. Тобто цей файл на 18 рядків — це буквально один прогін
-на модель на день, а найперший прогін у мене доїхав до 17 з 18 саме тому, що
-на 18-му скінчилась добова квота. Обійти це можна двома способами: платний
-тариф або інша модель (квота рахується окремо для кожної). Побічний висновок
-важливіший за сам факт: на безкоштовному ключі кеш — не оптимізація, а умова
-того, що з проєктом взагалі можна працювати, бо інакше кожна правка промпту
-коштує цілого дня квоти.
-
-Сам семафор обмежує кількість одночасних задач, але про квоту нічого
-не знає: 5 паралельних запитів проти ліміту 10 RPM — це стабільні 429.
-Ретраї з backoff це переживають, але стратегія погана — половина викликів іде
-в нікуди, а частина рядків доїжджає до fallback просто тому, що витратила всі
-спроби на очікування. Тому є клієнтський ліміт (`RPM`, ковзне вікно на 60
-секунд): дешевше не перевищувати квоту, ніж реагувати на її перевищення.
-Дефолт 15, ставиться під свій тариф, `RPM=0` вимикає.
-
-*Немає відновлення після падіння.* Прогін, який упав на 9000-му рядку, — це
-9000 оплачених викликів у смітник. Тепер кожна успішна класифікація одразу
-дописується в `output/cache.jsonl` (ключ — хеш від `id` + `raw_text` + моделі +
-версії промпту), і повторний запуск бере готове з кешу, а не з API. Один
-механізм закриває три речі: відновлення після падіння, повторні прогони під час
-розробки і дублікати тексту у вхідних даних. Fallback'и навмисно не кешуються —
-наступний запуск має спробувати їх ще раз. Версія промпту в ключі теж не
-випадкова: без неї після правки `SYSTEM_PROMPT` прогін мовчки віддав би старі
-класифікації, і я б довго не розумів, чому зміни не працюють.
-Почати з нуля — `--no-cache`.
-
-Дедуплікація кешується окремим ключем (від усіх summary разом, бо вона
-залежить від набору, а не від окремого рядка). Спершу я її не кешував, і
-напоровся на неприємне: повторний запуск при вичерпаній квоті не знаходив
-дублікатів і **затирав** уже знайдені зв'язки в `output.json`. Тобто невдалий
-прогін псував результат вдалого. Тепер невдала дедуплікація віддає збережені
-групи, а не порожнечу.
-
-*Дедуплікація в одному промпті.* Весь інбокс одним списком не влізе в контекст,
-а задовго до цього розвалиться якість: у списку на тисячі рядків модель
-перестає бачити пари. Тому список ріжеться на чанки по 150, вони йдуть
-паралельно, і падіння одного чанка не чіпає інші. Чесна ціна: дублікати, що
-розійшлись по різних чанках, не знайдуться. Вхідний порядок частково рятує —
-схожі запити зазвичай приходять близько в часі, — але це пом'якшення, а не
-рішення.
-
-Що лишилось не закритим і чому. Результати тримаються в пам'яті цілком —
-на 10k це десятки мегабайт, тому не чіпав; на мільйонах треба стрімити в JSONL
-і рахувати агрегати на льоту. Ліміту по токенах на хвилину (TPM) немає, тільки
-по запитах — у нас запити приблизно однакового розміру, тож RPM — непогана
-проксі, але на різнорідних даних це зламається. І дедуплікація на справді
-великому обсязі має робитись не LLM-ом, а ембедингами з кластеризацією:
-LLM тоді лишається тільки підтверджувати кандидатів. Для цього обсягу це був би
-оверкіл, тому свідомо не робив.
-
-**Недетермінізм.** `temperature=0` дає стабільність, але не гарантію: та сама
-модель на тому самому вході може повернути трохи інше формулювання
-`short_summary`, а на межових кейсах — інший `priority`. Наскільки це проблема,
-залежить від поля. Для `short_summary` — ні, це текст для людини. Для
-`category` і `priority`, за якими будуються агрегати, — так, і саме тому
-відділ і категорія жорстко обмежені enum'ами: дрейф можливий лише між
-фіксованими значеннями, а не в довільний новий рядок. `confidence` показує,
-де саме модель хитається, і ці ж рядки найімовірніше дадуть різний результат
-між прогонами. Чесний спосіб це виміряти — прогнати той самий файл 5 разів і
-порахувати відсоток збігу по кожному полю; я цього не робив, бо це помітно
-довший цикл, ніж дозволяє формат тестового.
-
-**Вартість токенів.** Не оцінка, а факт із прогону, який лежить в `output/`:
-**25 394 вхідних + 3 571 вихідних токенів за 19 викликів** (18 класифікацій
-плюс один на дедуплікацію). У перерахунку — приблизно 1 340 вхідних токенів
-на запит, і левову частку з них займає не сам запит, а системний промпт.
-
-За цінами flash-класу (порядок величини — ~$0.30 за 1M вхідних, ~$2.50 за 1M
-вихідних; перед тим як на це посилатись, звіряйся з актуальним прайсом) весь
-прогін коштує близько **$0.017**, тобто менше двох центів. На умовних
-10 000 запитів на день це вже ~14M вхідних і ~2M вихідних токенів, тобто
-близько **$9 на день** — приблизно $270 на місяць.
-
-І тут стає видно, куди дивитись першим ділом. Основна стаття витрат —
-системний промпт: він великий (правила категорій, пріоритетів, межові кейси)
-і летить наново з кожним запитом, хоча не змінюється взагалі ніколи. Це рівно
-той випадок, під який зроблено context caching, і на масштабі він зрізав би
-більшу частину вхідних токенів. Другий важіль — батчити по кілька запитів в
-один виклик, але він розмінює вартість на якість: у спільному промпті модель
-починає підлаштовувати класифікацію сусідніх запитів один під одного, і межові
-кейси псуються першими. На безкоштовному тарифі все це академічно — там
-обмежує не ціна, а квота 20 запитів на добу.
-
-## Що зробив би далі
-
-- **Виміряти нестабільність.** Точність я вже міряю (`evaluate.py`), а от
-  відтворюваність — ні. Чесний спосіб — прогнати той самий файл 5 разів і
-  порахувати відсоток збігу по кожному полю. Не зробив через добову квоту
-  безкоштовного тіру: п'ять прогонів по 19 викликів у неї просто не влазять.
-- **Розмітити наосліп, а краще вдвох.** Поточний еталон я писав, уже побачивши
-  вивід моделі — цифра 94% від цього трохи оптимістична.
-- **Кеш за хешем `raw_text`** — найдешевша оптимізація і вартості, і швидкості.
-- **Інкрементальність**: обробляти тільки нові рядки, а не весь файл щоразу.
-- **Розбивати складені запити.** `REQ-010` — це чесно дві різні задачі
-  («дайджест згадок» і «алерт на негатив») в одному повідомленні. Зараз вони
-  живуть як два `requested_actions` усередині одного запису, хоча правильніше
-  було б розділяти такі запити на окремі тікети з різними пріоритетами.
-- **Читати інбокс напряму** зі Slack/Telegram замість CSV, і писати результат
-  у трекер задач — щоб це був сервіс, а не скрипт, який хтось має запустити.
-- **Тести на брудні дані**: порожній `raw_text`, дублікати `id`, битий CSV,
-  повідомлення з одних емодзі. Зараз обробляється тільки порожній текст і
-  відсутній `id`.
+- It does not read Slack, Telegram or email. The input is a CSV file, the channel is a column in it.
+- Repeated runs were not compared, so it is not known how often the model changes its mind.
+- The cost of a run is not known. The saved run took 25,394 input and 3,571 output tokens ([`output/README.md`](output/README.md)), without the thinking tokens, which are paid as output. The code counts them now.
+- A message with two tasks, like `REQ-010`, stays one ticket with a longer list of actions.
+- Duplicates are searched in groups of 150 messages. A pair that falls into two groups is not found.
+- Nobody tested what happens when a message tries to give orders to the model. The schema limits the fields, not the text in them.
