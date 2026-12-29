@@ -7,9 +7,9 @@
 
 Reads a CSV of free-form messages, as people write them in Slack, Telegram and email, and gives each one a category, a department, a priority and a list of actions. It is for an internal team that gets requests from everyone else and has to decide what to do first. A Gemini model reads the messages, the code checks its answers.
 
-**[Open the live demo](https://latkoartem.github.io/request-triage-llm/)**: the saved run of the model as a page, in English and Ukrainian. Press "ask first" or "unlike the label" to see the hard cases.
+**[Open the live demo](https://latkoartem.github.io/request-triage-llm/)**: the saved run of the model as the queue of a support desk, in English and Ukrainian. Open "Ask first" or "Unlike the label" to see the hard cases.
 
-<img src="assets/screens/demo.webp" alt="Report page in English: on the left messages as people wrote them, on the right the tickets made from them, with priority, category, department and a list of actions" width="100%">
+<img src="assets/screens/demo.webp" alt="The queue in English: on the left requests with priority, department, category and channel, on the right the open one. It shows the message as it was written, then what the program understood: the subject, what to do, and every field next to the label written by hand" width="100%">
 
 This is a test assignment for an AI Engineer position. The messages, the prompt and the comments in the code are in Ukrainian. The harder set of messages, its labels, the page and the English translation were added later and are not part of the assignment.
 
@@ -61,7 +61,7 @@ Part of the saved answer in `output/output.json`: a report for the finance depar
 
 The search for duplicates is a separate step for a reason. `REQ-013` asks for "the same Google Ads report" as a colleague, and only a look at all the messages shows that this is `REQ-001`.
 
-The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the page in `html_report.py`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
+The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the page in `html_report.py` and `report_page.html`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
 
 ## What comes out
 
@@ -69,7 +69,7 @@ The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the repor
 |---|---|
 | `output/output.json` | every field of every message |
 | `output/report.csv` | the main fields as a table for Excel, without the text of the message |
-| `output/report.html` | the same page as the live demo: every message next to its ticket, with filters. It opens from the disk |
+| `output/report.html` | the same page as the live demo: the queue, and every message next to its ticket. It is one file and opens from the disk |
 | `output/report.md` | totals, urgent messages, questions to ask, possible duplicates, suspicious answers |
 
 The same table can go to a Google Sheet, one row per message:
@@ -142,7 +142,7 @@ python main.py --demo --input hard_requests.csv
 python evaluate.py output/demo/output.json hard_gold.csv
 ```
 
-`python html_report.py site` builds the page of the live demo.
+`python html_report.py site` builds the page of the live demo. Its font is Fira Sans, the files and their license are in `fonts`.
 
 ### With the model
 

@@ -56,6 +56,13 @@ QUESTIONS = [
 QUESTIONS_EN = ["Which task or process should it cover?", "Where does the data come from and where should the result go?"]  # для html_report.py
 
 
+def reason_en(reason: str) -> str:
+    """Те саме пояснення пріоритету англійською, для html_report.py. Слово лишається таким, як у тексті."""
+    word = re.search("«(.*)»", reason)
+    return f"Demo rule: the text has “{word.group(1)}”." if word else (
+        "Demo rule: the message is too short." if "короткий" in reason else "Demo rule: no words about urgency.")
+
+
 def _find(pattern: str, text: str) -> str:
     match = re.search(pattern, text, re.IGNORECASE)
     return match.group(0) if match else ""
