@@ -53,6 +53,7 @@ QUESTIONS = [
     "Яку задачу або процес це має закрити?",
     "Звідки брати дані і куди має потрапити результат?",
 ]
+QUESTIONS_EN = ["Which task or process should it cover?", "Where does the data come from and where should the result go?"]  # для html_report.py
 
 
 def _find(pattern: str, text: str) -> str:
