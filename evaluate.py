@@ -3,6 +3,7 @@
 
     python evaluate.py                            # збережений прогін, output/output.json
     python evaluate.py output/demo/output.json    # демо-прогін: правила, а не модель
+    python evaluate.py output/demo/output.json hard_gold.csv    # складніший набір
 
 Еталон лежить у eval_gold.csv — це моя власна розмітка тих самих 18 запитів.
 Я читав raw_text, але вже після того, як побачив відповіді моделі, тому
@@ -29,8 +30,8 @@ PREDICTIONS = Path("output/output.json")
 FIELDS = ["category", "target_department", "priority", "needs_clarification"]
 
 
-def load_gold() -> dict[str, dict]:
-    with GOLD.open(encoding="utf-8-sig", newline="") as f:
+def load_gold(path: Path = GOLD) -> dict[str, dict]:
+    with path.open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     gold = {}
     for row in rows:
@@ -45,6 +46,19 @@ def load_gold() -> dict[str, dict]:
     return gold
 
 
+def score(gold: dict, predictions: dict) -> tuple[dict, list]:
+    """Скільки збіглося за кожним полем і список розбіжностей, для запитів, які є в обох."""
+    hits, disagreements = dict.fromkeys(FIELDS, 0), []
+    for rid in gold:
+        for field in FIELDS:
+            if rid in predictions:
+                expected, actual = gold[rid][field], predictions[rid][field]
+                hits[field] += expected == actual
+                if expected != actual:
+                    disagreements.append((rid, field, expected, actual))
+    return hits, disagreements
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -52,7 +66,8 @@ def main() -> None:
     if not path.is_file():
         sys.exit(f"Немає {path} — спершу потрібен прогін main.py")
 
-    gold = load_gold()
+    gold_path = Path(sys.argv[2]) if len(sys.argv) > 2 else GOLD
+    gold = load_gold(gold_path)
     predictions = {r["id"]: r for r in json.loads(path.read_text(encoding="utf-8"))}
     is_demo = any(r["processing_status"] == "demo" for r in predictions.values())
     if is_demo:
@@ -63,21 +78,12 @@ def main() -> None:
         print(f"Немає у виводі, пропускаю: {', '.join(missing)}\n")
 
     shared = [rid for rid in gold if rid in predictions]
-    hits = {field: 0 for field in FIELDS}
-    disagreements = []
-
-    for rid in shared:
-        for field in FIELDS:
-            expected, actual = gold[rid][field], predictions[rid][field]
-            if expected == actual:
-                hits[field] += 1
-            else:
-                disagreements.append((rid, field, expected, actual))
+    hits, disagreements = score(gold, predictions)
 
     total = len(shared)
     if not total:
-        sys.exit(f"У {path} немає жодного запиту з {GOLD}")
-    print(f"Еталон: {GOLD}, вивід: {path.as_posix()}, звірено запитів: {total}\n")
+        sys.exit(f"У {path} немає жодного запиту з {gold_path}")
+    print(f"Еталон: {gold_path}, вивід: {path.as_posix()}, звірено запитів: {total}\n")
     print(f"  {'поле':22} {'збіг':>5}          завжди найчастіша мітка")
     for field in FIELDS:
         base = Counter(gold[rid][field] for rid in shared).most_common(1)[0][1]

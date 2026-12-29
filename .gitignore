@@ -19,6 +19,8 @@ venv/
 output/cache.jsonl
 output/dedup_cache.json
 output/demo/
+output/report.html
+site/
 
 # output/ навмисно НЕ ігнорується: результат прогону на input_requests.csv
 # закомічений, щоб його було видно без запуску з ключем.

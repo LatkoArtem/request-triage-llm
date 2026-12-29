@@ -20,6 +20,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 import demo
+from html_report import page
 from integrations import send_telegram_digest, write_to_sheet
 from llm_client import (
     MODEL,
@@ -218,12 +219,14 @@ async def run(
     )
     (out / "report.md").write_text(build_report(results, source, complete), encoding="utf-8")
     (out / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
+    note = source.replace("`", "")
+    (out / "report.html").write_text(page([("run", ("", ""), (note, note), results, None)]), encoding="utf-8")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
     print(f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.")
     if not demo_mode:
         print(f"Токени: {usage['prompt']} вхідних + {usage['output']} вихідних за {usage['calls']} викликів.")
-    print(f"Файли: {out.as_posix()}/output.json, report.md, report.csv")
+    print(f"Файли: {out.as_posix()}/output.json, report.html, report.md, report.csv")
 
     if demo_mode:
         return  # правила не мають права переписати справжню таблицю чи писати в чат

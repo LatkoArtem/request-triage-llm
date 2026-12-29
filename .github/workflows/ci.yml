@@ -23,6 +23,9 @@ jobs:
       - run: python main.py --demo
       - run: python evaluate.py
       - run: python evaluate.py output/demo/output.json
+      - run: python main.py --demo --input hard_requests.csv
+      - run: python evaluate.py output/demo/output.json hard_gold.csv
+      - run: python html_report.py site
 
   docker:
     runs-on: ubuntu-latest

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request Triage</title>
+<meta name="description" content="Messages from Slack, Telegram and email turned into tickets: what to do, for whom, how soon and what to ask first.">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232f6bff'/%3E%3Cpath d='M8 10h16M8 16h10M8 22h5' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
+<style>
+{{FONT}}
+:root { --panel: #0c0f18; --line: #262b3d; --text: #f4f6ff; --soft: #b3b9cf; --blue: #2f6bff; --link: #8fb4ff; --dust: #ffb35c; --red: #ff9b80;
+  color-scheme: dark; background: #000; color: var(--text); font: 16px/1.5 "Golos Text", system-ui, sans-serif; }
+* { box-sizing: border-box; margin: 0; }
+[data-lang=en] [lang=uk]:not(details p), [data-lang=uk] [lang=en], [data-lang=uk] .for-en, [hidden] { display: none !important; }
+a { color: var(--link); } ul { padding-left: 18px; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+header, main, footer { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
+header { display: flex; align-items: center; gap: 16px; padding-block: 10px; }
+header strong { margin-right: auto; font-size: 17px; }
+button, select { min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+button:hover:not(:disabled), select:hover { border-color: var(--link); }
+button:disabled { color: var(--soft); cursor: default; }
+#lang { margin-right: -16px; border-color: transparent; background: none; color: var(--link); }
+h1 { max-width: 22ch; margin: 40px 0 14px; font-size: 44px; line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; }
+.lead { max-width: 62ch; color: var(--soft); font-size: 18px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
+[aria-pressed=true] { border-color: var(--blue); background: #14275c; }
+.note { margin: 16px 0; color: var(--soft); }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 28px; }
+.filters label { display: flex; align-items: center; gap: 10px; margin-left: auto; color: var(--soft); }
+.columns, .item { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0 40px; }
+.columns { color: var(--soft); font-size: 15px; }
+h2 { margin: 32px 0 4px; font-size: 24px; }
+.item { padding: 24px 0; border-top: 1px solid var(--line); scroll-margin-top: 12px; }
+.item:target { background: linear-gradient(90deg, transparent, #14275c55 10% 90%, transparent); }
+.from { margin-bottom: 8px; color: var(--soft); font-size: 14px; }
+blockquote { white-space: pre-line; overflow-wrap: anywhere; }
+details { margin-top: 8px; color: var(--soft); font-size: 15px; }
+summary { min-height: 40px; display: flex; align-items: center; width: fit-content; color: var(--link); cursor: pointer; }
+.ticket { padding-left: 24px; border-left: 3px solid var(--line); display: grid; gap: 10px; align-content: start; }
+.high .ticket { border-color: var(--red); } .medium .ticket { border-color: var(--blue); }
+.priority { font-size: 14px; font-weight: 600; color: var(--soft); }
+.priority.high { color: var(--red); } .priority.medium { color: var(--link); }
+h3 { font-size: 18px; line-height: 1.35; } h4 { margin-bottom: 4px; font-size: 14px; font-weight: 600; color: var(--soft); }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; } .tag { padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font-size: 15px; }
+.ask { padding: 12px 14px; border-radius: 8px; background: #2a1d0c; } .ask h4 { color: var(--dust); }
+.why { color: var(--soft); font-size: 15px; }
+.wrong, .wrong h4 { color: var(--red); } .wrong ul { color: var(--text); }
+.quality { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); } .quality p { max-width: 76ch; margin-top: 16px; color: var(--soft); }
+.table { overflow-x: auto; } table { border-collapse: collapse; margin-top: 16px; font-variant-numeric: tabular-nums; }
+th, td { padding: 10px 24px 10px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; vertical-align: bottom; } thead th { max-width: 170px; color: var(--soft); font-size: 15px; } td { font-size: 18px; }
+footer { padding-block: 40px; color: var(--soft); }
+@media (max-width: 800px) {
+  header, main, footer { padding-inline: 16px; } h1 { margin-top: 24px; font-size: 32px; } .lead { font-size: 17px; }
+  .columns { display: none; } .item { grid-template-columns: minmax(0, 1fr); gap: 16px; } .ticket { padding-left: 16px; }
+  .tabs button { flex: 1 1 100%; } .filters button { padding: 0 12px; } .filters label { margin-left: 0; width: 100%; } .filters select { flex: 1; min-width: 0; }
+  th, td { padding-right: 14px; } thead th { font-size: 14px; }
+}
+</style>
+</head>
+<body>
+<header><strong>Request Triage</strong><button id="lang"><span lang="uk">English</span><span lang="en">Українська</span></button></header>
+<main>
+<h1><span lang="en">Messy messages in,<br>clear tickets out</span><span lang="uk">З хаосу повідомлень зрозумілі завдання</span></h1>
+<p class="lead"><span lang="en">People write to one team in Slack, Telegram and email. The program reads every message and says what to do, for whom, how soon and what to ask first.</span><span lang="uk">Люди пишуть одній команді у Slack, Telegram і на пошту. Програма читає кожне повідомлення й каже, що зробити, для кого, наскільки терміново і що спершу уточнити.</span></p>
+{{TABS}}
+{{SETS}}
+<section class="quality">{{QUALITY}}</section>
+</main>
+<footer><a href="https://github.com/LatkoArtem/request-triage-llm"><span lang="en">Code on GitHub</span><span lang="uk">Код на GitHub</span></a></footer>
+<script>
+const root = document.documentElement, all = (s, from = document) => [...from.querySelectorAll(s)]
+function language(lang) {
+  root.lang = root.dataset.lang = lang
+  all('option').forEach((o) => { o.textContent = o.dataset[lang] })
+  try { localStorage.setItem('lang', lang) } catch { /* сторінку відкрили з диска */ }
+}
+let saved; try { saved = localStorage.getItem('lang') } catch { /* те саме */ }
+language(saved || (navigator.language.startsWith('uk') ? 'uk' : 'en'))
+document.querySelector('#lang').onclick = () => language(root.lang === 'uk' ? 'en' : 'uk')
+
+function filter(set) {
+  const on = set.querySelector('.filters [aria-pressed=true]').dataset, department = set.querySelector('select').value
+  all('.item', set).forEach((item) => {
+    const byButton = on.by === 'all' || item.dataset[on.by] === on.value
+    item.hidden = !(byButton && (!department || item.dataset.department === (department === '-' ? '' : department)))
+  })
+  all('section', set).forEach((s) => { s.hidden = !s.querySelector('.item:not([hidden])') })
+  set.querySelector('.nothing').hidden = !!set.querySelector('.item:not([hidden])')
+}
+const press = (button) => all('button', button.parentElement).forEach((b) => b.setAttribute('aria-pressed', b === button))
+all('.set').forEach((set, i) => {
+  set.hidden = i > 0
+  all('.filters button', set).forEach((b) => { b.onclick = () => { press(b); filter(set) } })
+  set.querySelector('select').onchange = () => filter(set)
+})
+all('[data-set]').forEach((b) => { b.onclick = () => { press(b); all('.set').forEach((s) => { s.hidden = s.id !== b.dataset.set }) } })
+// Посилання на повтор має спрацювати, навіть якщо той тікет сховано фільтром
+all('.same a').forEach((a) => { a.onclick = () => { const set = a.closest('.set'); press(set.querySelector('.filters button')); set.querySelector('select').value = ''; filter(set) } })
+</script>
+</body>
+</html>

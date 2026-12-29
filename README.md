@@ -7,20 +7,20 @@
 
 Reads a CSV of free-form messages, as people write them in Slack, Telegram and email, and gives each one a category, a department, a priority and a list of actions. It is for an internal team that gets requests from everyone else and has to decide what to do first. A Gemini model reads the messages, the code checks its answers.
 
-This is a test assignment for an AI Engineer position. The messages, the prompt, the reports and the comments in the code are in Ukrainian. With `--demo` it runs without a key, and simple keyword rules stand in for the model.
+**[Open the live demo](https://latkoartem.github.io/request-triage-llm/)**: the saved run of the model as a page, in English and Ukrainian. Press "ask first" or "unlike the label" to see the hard cases.
 
-| Same as my label | Gemini, saved run | Demo rules | One label for all |
-|---|---|---|---|
-| Category | 17/18 | 17/18 | 7/18 |
-| Department | 18/18 | 18/18 | 4/18 |
-| Priority | 18/18 | 18/18 | 8/18 |
-| Needs clarification | 18/18 | 17/18 | 15/18 |
+<img src="assets/screens/demo.webp" alt="Report page in English: on the left messages as people wrote them, on the right the tickets made from them, with priority, category, department and a list of actions" width="100%">
 
-The demo rules are keywords written for these same messages. They score almost the same as Gemini, so this set does not show what the model is worth. The last column gives every message the most common label. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
+This is a test assignment for an AI Engineer position. The messages, the prompt and the comments in the code are in Ukrainian. The harder set of messages, its labels, the page and the English translation were added later and are not part of the assignment.
 
-The first eight messages of the saved run in a Google Sheet, one row per message, in Ukrainian:
+| Same as my label | Gemini, first set | Demo rules, first set | Demo rules, harder set | One label for all, harder set |
+|---|---|---|---|---|
+| Category | 17/18 | 17/18 | 2/20 | 8/20 |
+| Department | 18/18 | 18/18 | 9/20 | 4/20 |
+| Priority | 18/18 | 18/18 | 9/20 | 8/20 |
+| Needs clarification | 18/18 | 17/18 | 17/20 | 17/20 |
 
-<img src="assets/screens/sheet.webp" alt="Google Sheet filled by the saved run: eight messages, each with its channel, time, category, department, priority, deadline and a one-sentence summary in Ukrainian" width="100%">
+The demo rules are keywords written for the first set, and there they score almost the same as Gemini. So the first set does not show what the model is worth. On the harder set the rules fall apart. Gemini has not been run on the harder set yet, this needs a key. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
 
 <img src="assets/divider.webp" alt="" width="100%">
 
@@ -61,7 +61,7 @@ Part of the saved answer in `output/output.json`: a report for the finance depar
 
 The search for duplicates is a separate step for a reason. `REQ-013` asks for "the same Google Ads report" as a colleague, and only a look at all the messages shows that this is `REQ-001`.
 
-The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
+The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the page in `html_report.py`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
 
 ## What comes out
 
@@ -69,9 +69,14 @@ The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the repor
 |---|---|
 | `output/output.json` | every field of every message |
 | `output/report.csv` | the main fields as a table for Excel, without the text of the message |
+| `output/report.html` | the same page as the live demo: every message next to its ticket, with filters. It opens from the disk |
 | `output/report.md` | totals, urgent messages, questions to ask, possible duplicates, suspicious answers |
 
-The same table can go to a Google Sheet, and a short digest to Telegram. This is the end of the digest sent after the saved run, with three urgent messages and three that need a question first:
+The same table can go to a Google Sheet, one row per message:
+
+<img src="assets/screens/sheet.webp" alt="Google Sheet filled by the saved run: eight messages, each with its channel, time, category, department, priority, deadline and a one-sentence summary in Ukrainian" width="100%">
+
+A short digest can go to Telegram. This is the end of the digest sent after the saved run, with three urgent messages and three that need a question first:
 
 <img src="assets/screens/telegram.webp" alt="Telegram message in Ukrainian: three urgent requests, REQ-005, REQ-007 and REQ-017, and three that need clarification, REQ-002, REQ-011 and REQ-014" width="100%">
 
@@ -108,6 +113,10 @@ The numbers are not accuracy on new messages, for three reasons:
 
 The set is useful for one thing: it shows when a change of the prompt breaks what worked before.
 
+**The harder set.** `hard_requests.csv` has 20 more messages, which I invented. They avoid the words that rules look for: irony ("Wonderful, the spending figures on the screen are all zeros again"), three requests in one message, a calm "everything is on fire" about an office party, and an outage told without any urgent word. The labels in `hard_gold.csv` were [committed](https://github.com/LatkoArtem/request-triage-llm/pull/2/commits/042f3bbd307f2eca502a2a6b470cbcc1b9b538c5) before the first run and have not been changed since. They are the opinion of one person, and some of them can be argued with.
+
+The rules get the category right in 2 of 20, which is worse than one label for everything (8 of 20). They read "thanks for the bot, only it has been silent since last night" as a thank-you note.
+
 **Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The answers themselves do not name the model, so [`output/README.md`](output/README.md) keeps these facts next to them. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
 
 **The messages.** The 18 messages in `input_requests.csv` are the sample for this assignment. They contain one first name, no surnames or contacts, and one link, to `example.com`. One message named a real company. That name is replaced with "our company" in the input and in the saved answers, the model saw the original.
@@ -126,9 +135,14 @@ python main.py --demo
 python evaluate.py output/demo/output.json
 ```
 
-The result is in `output/demo`. The report says at the top that rules made it. This is a report for four of the messages, rendered in a browser:
+The result is in `output/demo`, open `report.html` there. It says at the top that rules made it. For the harder set:
 
-<img src="assets/screens/report.webp" alt="Demo report in Ukrainian for four messages: a note that rules and not a model filled the fields, totals, one vague message with two questions, one urgent message, one pair of duplicates" width="100%">
+```bash
+python main.py --demo --input hard_requests.csv
+python evaluate.py output/demo/output.json hard_gold.csv
+```
+
+`python html_report.py site` builds the page of the live demo.
 
 ### With the model
 
@@ -175,7 +189,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the numbers in the first table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
+The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the page, the numbers of the first set in the table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
 
 What was checked and how:
 
@@ -187,6 +201,7 @@ What was checked and how:
 ## What it does not do yet
 
 - It does not read Slack, Telegram or email. The input is a CSV file, the channel is a column in it.
+- The model was not run on the harder set, so there is no number that compares it with the rules on messages neither has seen.
 - Repeated runs were not compared, so it is not known how often the model changes its mind.
 - The cost of a run is not known. The saved run took 25,394 input and 3,571 output tokens ([`output/README.md`](output/README.md)), without the thinking tokens, which are paid as output. The code counts them now.
 - A message with two tasks, like `REQ-010`, stays one ticket with a longer list of actions.
