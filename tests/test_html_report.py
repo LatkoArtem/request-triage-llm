@@ -72,9 +72,9 @@ def test_rules_speak_for_themselves_and_not_for_the_model():
 
 
 def test_message_text_cannot_become_markup():
-    html = one({"id": 'X"1 {{SETS}}', "channel": "<b>", "timestamp": "someday", "raw_text": '<script>alert(1)</script> "звіт" {{SETS}}'})
-    assert "<script>alert" not in html and "&lt;script&gt;alert(1)" in html
-    assert 'id="X&quot;1 {{SETS}}"' in html and 'href="#X%221%20%7B%7BSETS%7D%7D"' in html and "someday" in html
+    html = one({"id": 'X"1 {{QUALITY}}', "channel": "<b>", "timestamp": "someday", "raw_text": '<script>alert(1)</script> "звіт" {{QUALITY}}'})
+    assert "<script>alert" not in html and "&lt;script&gt;alert(1)&lt;/script&gt; &quot;звіт&quot; {{QUALITY}}" in html
+    assert 'id="X&quot;1 {{QUALITY}}"' in html and 'href="#X%221%20%7B%7BQUALITY%7D%7D"' in html and "someday" in html
 
 
 def test_labels_cover_the_same_messages():
