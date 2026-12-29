@@ -17,6 +17,7 @@ ROOT = Path(__file__).parent.parent
 def project(tmp_path):
     for item in [*ROOT.glob("*.py"), *ROOT.glob("*.csv"), ROOT / "report_page.html"]:
         shutil.copy(item, tmp_path)
+    shutil.copytree(ROOT / "fonts", tmp_path / "fonts")
     shutil.copytree(ROOT / "output", tmp_path / "output", ignore=shutil.ignore_patterns("demo", "*cache*"))
     return tmp_path
 
