@@ -33,7 +33,7 @@ CATEGORY = {
 DEPARTMENT = {
     Department.MARKETING: "Marketing", Department.SALES: "Sales", Department.ANALYTICS: "Analytics", Department.PM: "PM",
     Department.HR: "HR", Department.SMM: "SMM", Department.CONTENT: "Content", Department.FINANCE: "Finance",
-    Department.SUPPORT_IT: "Support, IT", Department.UNKNOWN: "Not named",
+    Department.SUPPORT_IT: "Support", Department.UNKNOWN: "Not named",
 }
 PRIORITY = {Priority.HIGH: ("Терміново", "Urgent"), Priority.MEDIUM: ("Звичайний", "Normal"), Priority.LOW: ("Низький", "Low")}
 FIELD = {"category": ("Категорія", "Category"), "target_department": ("Відділ", "Department"),
@@ -78,12 +78,13 @@ def _translations() -> dict[tuple[str, str], dict]:
 
 
 def _value(field: str, value) -> str:
-    """Значення мітки людськими словами."""
+    """Значення мітки людськими словами. З «питання/консультація» досить першого слова: рядок черги вузький."""
+    short = lambda name: name[:1].upper() + name[1:].split("/")[0]  # noqa: E731
     if field == "category":
-        return two(value[:1].upper() + value[1:], CATEGORY[Category(value)])
+        return two(short(value), CATEGORY[Category(value)])
     if field == "target_department":
         dept = Department(value) if value else Department.UNKNOWN
-        return two(dept.value[:1].upper() + dept.value[1:], DEPARTMENT[dept])
+        return two(short(dept.value), DEPARTMENT[dept])
     if field == "priority":
         return two(*PRIORITY[Priority(value)])
     return two("Так", "Yes") if value else two("Ні", "No")
