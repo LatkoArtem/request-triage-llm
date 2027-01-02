@@ -46,6 +46,7 @@ def test_demo_needs_no_key_and_does_not_touch_the_saved_run(project):
     assert "> Демо:" in (project / "output/demo/report.md").read_text("utf-8")
     page = (project / "output/demo/report.html").read_text("utf-8")
     assert "Demo: keyword rules from demo.py filled in the fields, not a language model." in page
+    assert "Демо: поля заповнили правила за словами з demo.py, а не мовна модель." in page  # та сама назва, що в картці
     assert "By this evening" in page and "by the end of the month" in page  # строки теж перекладено
 
 

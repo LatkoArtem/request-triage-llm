@@ -5,7 +5,7 @@
 
     python main.py
     python main.py --limit 3 --concurrency 2
-    python main.py --demo      # без ключа: прості правила замість моделі
+    python main.py --demo      # без ключа: правила за словами замість моделі
 """
 
 import argparse
@@ -197,10 +197,10 @@ async def run(
     out = OUTPUT_DIR / "demo" if demo_mode else OUTPUT_DIR
     out.mkdir(parents=True, exist_ok=True)
     if demo_mode:
-        print(f"ДЕМО: {len(rows)} запитів розбирають прості правила з demo.py, а не модель.")
+        print(f"ДЕМО: {len(rows)} запитів розбирають правила за словами з demo.py, а не модель.")
         results = [demo.classify(row) for row in rows]
         groups, complete = demo.duplicate_groups(results), True
-        source = "Демо: поля заповнили прості правила з `demo.py`, а не мовна модель."
+        source = "Демо: поля заповнили правила за словами з `demo.py`, а не мовна модель."
         source_en = "Demo: keyword rules from demo.py filled in the fields, not a language model."
     else:
         get_client()  # без ключа зупиняємось тут, до запису файлів
@@ -267,7 +267,7 @@ def main() -> None:
         "--only", help="обробити лише вказані id через кому, напр. REQ-002,REQ-017"
     )
     parser.add_argument(
-        "--demo", action="store_true", help="без ключа: прості правила замість моделі, результат в output/demo"
+        "--demo", action="store_true", help="без ключа: правила за словами замість моделі, результат в output/demo"
     )
     args = parser.parse_args()
     try:

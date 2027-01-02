@@ -71,7 +71,7 @@ def main() -> None:
     predictions = {r["id"]: r for r in json.loads(path.read_text(encoding="utf-8"))}
     is_demo = any(r["processing_status"] == "demo" for r in predictions.values())
     if is_demo:
-        print("ДЕМО: це збіг простих правил з demo.py, а не точність моделі.\n")
+        print("ДЕМО: це збіг правил за словами з demo.py, а не точність моделі.\n")
 
     missing = sorted(set(gold) - set(predictions))
     if missing:

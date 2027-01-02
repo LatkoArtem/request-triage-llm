@@ -13,12 +13,12 @@ Reads a CSV of free-form messages, as people write them in Slack, Telegram and e
 
 This is a test assignment for an AI Engineer position. The messages, the prompt and the comments in the code are in Ukrainian. The harder set of messages, its labels, the page and the English translation were added later and are not part of the assignment.
 
-| Same as my label | Gemini, first set | Keyword rules, first set | Keyword rules, harder set | Always the most common label, harder set |
+| Same as my label | Gemini, first set | Keyword rules, first set | Keyword rules, harder set | Always the most common answer, harder set |
 |---|---|---|---|---|
 | Category | 17/18 | 17/18 | 2/20 | 8/20 |
 | Department | 18/18 | 18/18 | 9/20 | 4/20 |
 | Priority | 18/18 | 18/18 | 9/20 | 8/20 |
-| Needs clarification | 18/18 | 17/18 | 17/20 | 17/20 |
+| Ask first (`needs_clarification`) | 18/18 | 17/18 | 17/20 | 17/20 |
 
 The keyword rules in `demo.py` were written for the first set, and there they score almost the same as Gemini. So the first set does not show what the model is worth. On the harder set the rules fall apart. Gemini has not been run on the harder set yet, this needs a key. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
 
@@ -115,7 +115,7 @@ The set is useful for one thing: it shows when a change of the prompt breaks wha
 
 **The harder set.** `hard_requests.csv` has 20 more messages, which I invented. They either avoid the words that the rules look for or use them in another sense: irony ("Wonderful, the spending figures on the screen are all zeros again"), three requests in one message, a calm "everything is on fire" about an office party, and an outage told without any urgent word. The labels in `hard_gold.csv` were [committed](https://github.com/LatkoArtem/request-triage-llm/pull/2/commits/042f3bbd307f2eca502a2a6b470cbcc1b9b538c5) before the first run and have not been changed since. They are the opinion of one person, and some of them can be argued with.
 
-The rules get the category right in 2 of 20, which is worse than one label for everything (8 of 20). They read "thanks for the bot, only it has been silent since last night" as a thank-you note. They also miss the only pair of messages about the same thing, `REQ-117` and `REQ-120`.
+The rules get the category right in 2 of 20, which is worse than always giving the most common answer (8 of 20). They read "thanks for the bot, only it has been silent since last night" as a thank-you note. They also miss the only pair of messages about the same thing, `REQ-117` and `REQ-120`.
 
 The demo runs the same rules on a message of yours and marks the words they reacted to:
 
@@ -200,7 +200,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the page, the numbers of the first set in the table, the rules in the browser, which have to answer all 38 messages exactly like `demo.py` (this needs Node.js), and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
+The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the page, every number of the table at the top, the rules in the browser, which have to answer all 38 messages exactly like `demo.py` (this needs Node.js), and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
 
 What was checked and how:
 
