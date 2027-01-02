@@ -332,17 +332,25 @@ function language(lang) {
     if (e.matches('textarea')) e.placeholder = e.ariaLabel
   })
   rows.forEach((r) => { r.title = $('.subject', r).innerText })
-  edges() // іншою мовою назви подань інші завширшки
+  reveal() // іншою мовою назви подань інші завширшки
 }
 function edges() { // стрілка є лише з того боку, де сховано подання
   all('.strip').forEach((s) => { s.previousElementSibling.hidden = s.scrollLeft < 4; s.nextElementSibling.hidden = s.scrollLeft + s.clientWidth > s.scrollWidth - 4 })
+}
+function reveal() { // вибране подання видно й після перезавантаження. Лише вбік: вгору чи вниз сторінка не стрибає
+  const strip = $('.strip', set), button = $('[aria-pressed="true"]', strip)
+  if (button) {
+    const a = button.getBoundingClientRect(), b = strip.getBoundingClientRect()
+    strip.scrollLeft += Math.min(0, a.left - b.left - 48) + Math.max(0, a.right - b.right + 48) // 48 це стрілка з проміжком
+  }
+  edges()
 }
 function view(button) {
   const { by, value } = button.dataset, choose = $('.choose', set)
   all('.views [data-by]', set).forEach((b) => b.setAttribute('aria-pressed', b === button))
   all('.queue li', set).forEach((li) => { li.hidden = by !== 'all' && li.dataset[by] !== value })
   $('.title', set).innerHTML = $('.name', button).innerHTML
-  button.scrollIntoView({ block: 'nearest', inline: 'nearest' }) // на телефоні подання гортаються вбік
+  reveal()
   $('.head .count', set).textContent = shown().length
   $('select', choose).value = by === 'department' ? value : 'all'
   choose.classList.toggle('picked', by === 'department')
@@ -377,7 +385,7 @@ function route() {
   // Закрили звернення на телефоні чи повернулися з «Точності»: рядок лишається той самий
   const stay = shown().includes(row) && (phone.matches || was !== 'queue')
   pick(target || (stay ? row : shown()[0]))
-  edges()
+  reveal()
   root.classList.toggle('open', !!target)
   const covered = !!target && phone.matches
   all('.rail, .intro, .views, .queue').forEach((e) => { e.inert = covered })
