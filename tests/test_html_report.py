@@ -35,6 +35,18 @@ def test_site_has_every_message_and_real_numbers(tmp_path):
     assert re.findall(r"<td[^>]*>(.*?)</td>", row) == ["18/18", "17/18", f"{hits['needs_clarification']}/20", f"{never}/20"]
 
 
+def test_readme_has_the_same_table_with_the_same_names(tmp_path):
+    html_report.build_site(tmp_path)
+    table = re.search(r"<table><caption>.*?</table>", (tmp_path / "index.html").read_text("utf-8"), re.S).group(0)
+    table = re.sub(r'<span lang="uk">.*?</span>', "", table)
+    cells = lambda row: [re.sub(r"<[^>]*>", "", c) for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row)]  # noqa: E731
+    sets, who, *rows = [cells(row) for row in re.findall(r"<tr>(.*?)</tr>", table)]
+    readme = (html_report.HERE / "README.md").read_text("utf-8").split("| Same as my label |")[1].split("\n\n")[0]
+    head, _, *lines = [[c.strip() for c in line.strip("| ").split("|")] for line in readme.splitlines()]
+    assert head == [f"{name}, {sets[1 + i // 2].lower()}" for i, name in enumerate(who[1:])]
+    assert [[re.sub(r" \(.*\)", "", line[0]), *line[1:]] for line in lines] == rows
+
+
 def test_page_is_one_file_that_opens_from_the_disk(tmp_path):
     html_report.build_site(tmp_path)
     assert [f.name for f in tmp_path.iterdir()] == ["index.html"]
@@ -126,10 +138,19 @@ def test_empty_message_is_named_in_both_languages():
     assert "[порожнє повідомлення]" in html and "[empty message]" in html
 
 
-def in_browser(texts: list[str]) -> list[dict]:
+def test_missing_channel_leaves_no_icon_behind():
+    """README радить CSV лише зі стовпцями id і raw_text: значок каналу без назви нічого не каже."""
+    row = {"id": "X-1", "raw_text": "Зламався звіт"}
+    assert 'class="from"' not in one(row) and 'class="from"' not in one({**row, "channel": " "})
+    source = re.search(r'<p class="from">(.*?)</p>', one({**row, "timestamp": "2026-05-03T09:10"})).group(1)
+    assert "3 May" in source and "<svg" not in source
+    assert one({**row, "channel": "Slack"}).count('<use href="#i-hash"/></svg>Slack') == 2  # рядок і картка
+
+
+def in_browser(data: list, function: str = "triage") -> list:
     """Виконує в Node скрипт сторінки, який розбирає власне повідомлення."""
     script = re.search(r'<script id="rules">(.*?)</script>', one({"id": "X-1", "raw_text": "звіт"}), re.S).group(1)
-    run = subprocess.run(["node", "-"], input=f"{script}\nconsole.log(JSON.stringify({json.dumps(texts)}.map(triage)))".encode(), capture_output=True)
+    run = subprocess.run(["node", "-"], input=f"{script}\nconsole.log(JSON.stringify({json.dumps(data)}.map((x) => {function}(x))))".encode(), capture_output=True)
     assert run.returncode == 0, run.stderr.decode()
     return json.loads(run.stdout)
 
@@ -174,6 +195,12 @@ def test_every_word_of_the_rule_is_highlighted():
     [got] = in_browser([text])
     assert sorted({text[a:b] for a, b in got["words"]}) == ["Зламався", "сьогодні", "сьогодні до\nвечора", "терміново"]
     assert got["mentioned_deadline"] == "сьогодні до вечора"
+
+
+@needs_node
+def test_repeated_word_is_named_once():
+    """Лист із сорока «маркетинг» не має розтягувати рядок «Правила спрацювали на словах» на пів екрана."""
+    assert in_browser([["Маркетинг", "звіт", "маркетинг", "МАРКЕТИНГ"], []], "once") == [["МАРКЕТИНГ", "звіт"], []]
 
 
 def test_message_text_cannot_become_markup():

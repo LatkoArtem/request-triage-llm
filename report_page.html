@@ -68,15 +68,17 @@ h1 { font-size: var(--title); font-weight: 600; line-height: 1.3; }
 
 /* Подання: у вузькому вікні смуга вкладок і вибір відділу, на великому екрані список */
 .views { display: flex; background: var(--bg); border-bottom: 1px solid var(--line); }
-.strip { display: flex; flex: 1; min-width: 0; overflow-x: auto; scroll-padding-inline: 44px; scrollbar-width: none; }
-.strip.more { mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+.strip { display: flex; flex: 1; min-width: 0; padding-left: 6px; overflow-x: auto; scroll-padding-inline: 44px; scrollbar-width: none; }
+/* Стрілка лежить на краю смуги, коли за ним є ще подання */
+.views .turn { z-index: 1; justify-content: end; width: 40px; margin-left: -40px; padding: 0 6px; background: linear-gradient(to right, transparent, var(--bg) 45%); }
+.views .turn:first-child { margin: 0 -40px 0 0; transform: scaleX(-1); } .turn .icon { transform: scaleX(-1); }
 .departments, .views h2 { display: none; }
 .choose { position: relative; flex: none; border-left: 1px solid var(--line); }
-.choose select { appearance: none; max-width: 148px; height: 44px; field-sizing: content; padding: 0 32px 0 12px; border: 0; background: none; color: var(--text-2); font: inherit; font-size: var(--row); text-overflow: ellipsis; cursor: pointer; }
+.choose select { appearance: none; max-width: 148px; height: 44px; field-sizing: content; padding: 0 28px 0 10px; border: 0; background: none; color: var(--text-2); font: inherit; font-size: var(--row); text-overflow: ellipsis; cursor: pointer; }
 .choose option { background: var(--surface); color: var(--text); }
 .choose.picked { box-shadow: inset 0 -3px var(--action); } .choose.picked select { color: var(--text); font-weight: 600; }
-.choose .icon { position: absolute; top: 14px; right: 10px; color: var(--text-2); pointer-events: none; }
-.views button { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 0; box-shadow: none; background: none; color: var(--text-2); font-size: var(--row); white-space: nowrap; transition: background var(--fast); }
+.choose .icon { position: absolute; top: 14px; right: 8px; color: var(--text-2); pointer-events: none; }
+.views button { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border: 0; box-shadow: none; background: none; color: var(--text-2); font-size: var(--row); white-space: nowrap; transition: background var(--fast); }
 .views button:disabled { color: var(--text-3); }
 .views [aria-pressed=true] { box-shadow: inset 0 -3px var(--action); color: var(--text); font-weight: 600; }
 .count { color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -114,8 +116,8 @@ kbd { display: inline-block; min-width: 20px; padding: 0 5px; border: 1px solid 
 .ticket { padding: 20px var(--gap) 28px; border-top: 1px solid var(--line); scroll-margin-top: 8px; }
 .ticket h2 { margin-bottom: 8px; font-size: 16px; }
 .letter { padding: 14px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
-.letter .from { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--text-2); font-size: var(--small); }
-.letter .from b { font-weight: 600; } .letter time { margin-left: auto; color: var(--text-3); }
+.letter .from { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--text-2); font-size: var(--small); font-weight: 600; }
+.letter time { margin-left: auto; color: var(--text-3); font-weight: 400; }
 blockquote { white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
 mark { border-radius: 2px; background: var(--mark); box-shadow: 0 0 0 1px var(--mark); color: inherit; }
 summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 40px; margin-bottom: -10px; color: var(--link); font-size: var(--row); cursor: pointer; }
@@ -142,7 +144,7 @@ table { border-collapse: collapse; }
 .why { color: var(--text-2); }
 
 /* Своє повідомлення */
-.own { background: var(--surface); } .own > * { padding: 20px var(--gap); } .own p { color: var(--text-2); text-wrap: pretty; } .own h3 { font-size: var(--row); }
+.own { background: var(--surface); } .own, .why { overflow-wrap: break-word; } .own > * { padding: 20px var(--gap); } .own p { color: var(--text-2); text-wrap: pretty; } .own h3 { font-size: var(--row); }
 .form h2 { font-size: 16px; } .form p { margin-top: 2px; } .form .heard { min-height: 24px; margin-top: 8px; }
 textarea { display: block; width: 100%; min-height: 120px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); font: inherit; resize: vertical; field-sizing: content; max-height: 40vh; }
 textarea::placeholder { color: var(--text-3); opacity: 1; } textarea:focus { border-color: var(--action); outline: 2px solid var(--action); outline-offset: -1px; }
@@ -170,7 +172,7 @@ caption { padding-bottom: 16px; color: var(--text-3); font-size: var(--small); t
 /* Телефон, зокрема покладений набік: одна сторінка, звернення поверх черги */
 @media (max-width: 759px), (max-height: 559px) {
   .wide { display: none; } .fields td:nth-child(3) { width: 42%; }
-  .accuracy :is(th, td) { padding-right: 6px; } .accuracy th { font-size: var(--row); } .accuracy col:last-child { width: 23%; } .own .empty { display: none; }
+  .accuracy :is(th, td) { padding-right: 6px; } .accuracy th { font-size: var(--row); } .accuracy thead tr + tr > * { font-size: 12px; } .accuracy col:first-child { width: 27%; } .accuracy col:last-child { width: 23%; } .own .empty { display: none; }
   .app[data-place=queue] .set.current, .app[data-place=accuracy] .accuracy, .app[data-place=own] .own { display: block; }
   .app .views { position: sticky; top: 0; z-index: 2; }
   .app .queue { min-height: 100vh; }
@@ -198,7 +200,9 @@ caption { padding-bottom: 16px; color: var(--text-3); font-size: var(--small); t
 .position { margin-left: auto; padding-right: 8px; color: var(--text-3); font-size: var(--small); font-variant-numeric: tabular-nums; }
 .step { display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: var(--radius); background: none; color: var(--text-2); transition: background var(--fast); }
 .step:disabled { opacity: .35; }
-.app .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; } .scroll:focus-visible { outline-offset: -2px; }
+.app .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; } :is(.scroll, .accuracy, .own):focus-visible { outline-offset: -2px; }
+/* Розділ з адреси Chrome фокусує сам. Це добре, його гортає PageDown, але рамка навколо всього розділу зайва */
+:is(.accuracy, .own):target { outline: none; }
 .app .ticket { border: 0; } .app .ticket h2, .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .app .queue { container-type: inline-size; }
@@ -224,9 +228,9 @@ caption { padding-bottom: 16px; color: var(--text-3); font-size: var(--small); t
   .intro h1 { grid-area: 1 / 1; } .intro p { grid-area: 2 / 1; } .intro .tabs { grid-area: 1 / 2 / 3; margin: 0; } #lang { grid-area: 1 / 3 / 3; } .app[data-place=accuracy] #lang { grid-row: 1; }
   .app[data-place=queue] .set.current { grid-template: minmax(0, 1fr) / 200px minmax(0, 1fr) minmax(420px, 34%); }
   .app .views { grid-column: auto; display: block; padding: 14px 8px; overflow-y: auto; border: 0; border-right: 1px solid var(--line); scrollbar-width: thin; }
-  .app .views > div { display: block; } .app .views .departments { margin-top: 18px; } .app .views .choose { display: none; }
+  .app .views > div { display: block; padding: 0; } .app .views .departments { margin-top: 18px; } .app .views .choose { display: none; }
   .app .views h2 { display: block; padding: 0 10px 6px; color: var(--text-3); font-size: var(--small); }
-  .app .views button { width: 100%; min-height: 34px; padding: 0 10px; border-radius: var(--radius); text-align: left; } .app .views .count { margin-left: auto; }
+  .app .views button { width: 100%; min-height: 34px; border-radius: var(--radius); text-align: left; } .app .views .count { margin-left: auto; }
   .app .views [aria-pressed=true] { box-shadow: none; background: var(--picked); }
   .app[data-place=accuracy] .accuracy { display: grid; grid-template: auto auto 1fr / minmax(0, 820px) minmax(300px, 46ch); gap: 0 56px; align-items: start; } .accuracy h2, .accuracy .lead { grid-column: 1 / -1; } .accuracy .notes { margin-top: 24px; } .notes > :first-child { margin-top: 0; }
 }
@@ -288,6 +292,9 @@ const compile = (source) => new RegExp(source.replaceAll(' ', '\\s+').replaceAll
 const known = new RegExp(letter, 'iu'), plain = (text) => text.replace(/[\p{L}\p{N}]/gu, (c) => known.test(c) ? c : 'ъ'.repeat(c.length))
 const rules = Object.fromEntries(Object.entries(RULES.rules).map(([field, list]) => [field, list.map(([value, source]) => [value, compile(source)])]))
 
+// «Маркетинг» і «маркетинг» у переліку це одне слово
+const once = (words) => [...new Map(words.map((word) => [word.toLowerCase(), word])).values()]
+
 // Те саме, що demo.classify. words: де в тексті стоять усі слова правил, що спрацювали
 function triage(text) {
   const words = [], seen = plain(text)
@@ -325,11 +332,14 @@ function language(lang) {
     if (e.matches('textarea')) e.placeholder = e.ariaLabel
   })
   rows.forEach((r) => { r.title = $('.subject', r).innerText })
+  edges() // іншою мовою назви подань інші завширшки
 }
-function fade() { all('.strip').forEach((s) => s.classList.toggle('more', s.scrollLeft + s.clientWidth < s.scrollWidth - 4)) } // справа є ще подання
+function edges() { // стрілка є лише з того боку, де сховано подання
+  all('.strip').forEach((s) => { s.previousElementSibling.hidden = s.scrollLeft < 4; s.nextElementSibling.hidden = s.scrollLeft + s.clientWidth > s.scrollWidth - 4 })
+}
 function view(button) {
   const { by, value } = button.dataset, choose = $('.choose', set)
-  all('.views button', set).forEach((b) => b.setAttribute('aria-pressed', b === button))
+  all('.views [data-by]', set).forEach((b) => b.setAttribute('aria-pressed', b === button))
   all('.queue li', set).forEach((li) => { li.hidden = by !== 'all' && li.dataset[by] !== value })
   $('.title', set).innerHTML = $('.name', button).innerHTML
   button.scrollIntoView({ block: 'nearest', inline: 'nearest' }) // на телефоні подання гортаються вбік
@@ -363,11 +373,11 @@ function route() {
     if (here) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current')
   })
   if (started && place !== was) scrollTo(0, 0)
-  if (target?.parentElement.hidden) view($('.views button', set))
+  if (target?.parentElement.hidden) view($('.views [data-by]', set))
   // Закрили звернення на телефоні чи повернулися з «Точності»: рядок лишається той самий
   const stay = shown().includes(row) && (phone.matches || was !== 'queue')
   pick(target || (stay ? row : shown()[0]))
-  fade()
+  edges()
   root.classList.toggle('open', !!target)
   const covered = !!target && phone.matches
   all('.rail, .intro, .views, .queue').forEach((e) => { e.inert = covered })
@@ -386,7 +396,7 @@ function step(by) {
 language(root.lang)
 // Після перезавантаження лишається те саме подання
 try {
-  const [id, by, value] = JSON.parse(sessionStorage.getItem('view')), button = all(`#${id} .views button`).find((b) => b.dataset.by === by && b.dataset.value === value)
+  const [id, by, value] = JSON.parse(sessionStorage.getItem('view')), button = all(`#${id} .views [data-by]`).find((b) => b.dataset.by === by && b.dataset.value === value)
   if (button) { set = button.closest('.set'); view(button) }
 } catch { /* ще нічого не вибирали */ }
 route()
@@ -409,10 +419,16 @@ document.addEventListener('keydown', (e) => {
   if (next && !phone.matches) next.focus({ preventScroll: true })
 })
 all('.step').forEach((b) => { b.onclick = () => step(+b.dataset.step) })
-all('.views button').forEach((b) => { b.onclick = () => { view(b); if (!phone.matches) go((shown().includes(row) ? row : shown()[0]).hash, true) } })
-all('.views select').forEach((s) => { s.onchange = () => all('.views button', set).find((b) => s.value === 'all' ? b.dataset.by === 'all' : b.dataset.by === 'department' && b.dataset.value === s.value).click() })
-all('.strip').forEach((s) => { s.onscroll = fade })
-addEventListener('resize', fade)
+all('.views [data-by]').forEach((b) => { b.onclick = () => { view(b); if (!phone.matches) go((shown().includes(row) ? row : shown()[0]).hash, true) } })
+all('.views select').forEach((s) => { s.onchange = () => all('.views [data-by]', set).find((b) => s.value === 'all' ? b.dataset.by === 'all' : b.dataset.by === 'department' && b.dataset.value === s.value).click() })
+all('.strip').forEach((s) => {
+  s.onscroll = edges
+  // Tab може зупинитися на поданні, яке лежить під стрілкою. Мишку не чіпаємо: кнопка від'їхала б з-під неї до натискання
+  s.addEventListener('focusin', (e) => { if (e.target.matches(':focus-visible')) e.target.scrollIntoView({ block: 'nearest', inline: 'nearest' }) })
+})
+addEventListener('resize', edges)
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+all('.turn').forEach((b) => { b.onclick = () => { const s = $('.strip', b.parentElement); s.scrollBy({ left: b.dataset.turn * (s.clientWidth - 80), behavior: calm.matches ? 'auto' : 'smooth' }) } })
 all('.copy').forEach((b) => {
   const text = b.innerHTML
   let timer
@@ -463,7 +479,7 @@ function answer() {
   $('.note', card).hidden = !got.needs_clarification
   const two = (place, texts) => place.replaceChildren(...['uk', 'en'].map((lang, i) => Object.assign(document.createElement('span'), { lang, textContent: texts[i] })))
   two($('.why', card), got.priority_reason)
-  const words = all('mark', $('blockquote', card)).map((m) => m.textContent.replace(/\s+/g, ' ')).join(', ')
+  const words = once(all('mark', $('blockquote', card)).map((m) => m.textContent.replace(/\s+/g, ' '))).join(', ')
   const heard = card.hidden ? ['', ''] : words ? ['Правила спрацювали на словах: ' + words, 'The rules reacted to: ' + words]
     : ['Жодне правило не спрацювало: знайомих слів у тексті немає', 'No rule matched: none of the words they know is in the text']
   if ($('.heard', own).lastChild?.textContent !== heard[1]) two($('.heard', own), heard) // диктор читає лише зміну

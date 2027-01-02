@@ -145,6 +145,7 @@ class Ticket:
         # Правила не пишуть теми, у них це початок самого повідомлення
         self.subject = two(*(x if x.endswith("..") else x.removesuffix(".") for x in (r.short_summary, self.en("short_summary"))))
         self.link = "#" + quote(r.id)
+        self.channel = icon(CHANNEL_ICON.get(r.channel.lower(), "chat")) + escape(r.channel) if r.channel.strip() else ""  # стовпець необов'язковий
 
     def en(self, field: str) -> str:
         translated = self.tr.get("raw_text") or self.r.raw_text
@@ -174,7 +175,7 @@ class Ticket:
 <a class="row" href="{self.link}"{' aria-current="true"' if first else ""}>
 <span class="level">{_tag("priority", data["priority"])}</span>
 <span class="subject">{self.subject}</span>
-<span class="about">{_tag("category", data["category"], self.default)} <span class="from">{icon(CHANNEL_ICON.get(r.channel.lower(), "chat"))}{escape(r.channel)}</span> {flags}</span>
+<span class="about">{_tag("category", data["category"], self.default)} {f'<span class="from">{self.channel}</span> ' if self.channel else ""}{flags}</span>
 <span class="department">{_value("target_department", data["target_department"])}</span>
 <span class="due">{icon("clock") + "<span>" + two(due, self.en("mentioned_deadline")) + "</span>" if due else ""}</span>
 {when(r.timestamp)}
@@ -184,7 +185,7 @@ class Ticket:
         r, data, tr = self.r, self.data, self.tr
         original = "Original in Ukrainian" if r.language is Language.UK else "Original"
         original = f'<details class="for-en"><summary>{icon("down")}{two("Оригінал", original)}</summary><p lang="uk">{escape(r.raw_text)}</p></details>' if tr.get("raw_text") not in (None, "", r.raw_text) else ""
-        source = f'<p class="from">{icon(CHANNEL_ICON.get(r.channel.lower(), "chat"))}<b>{escape(r.channel)}</b> {when(r.timestamp, year=True)}</p>' if r.channel or r.timestamp else ""
+        source = f'<p class="from">{self.channel} {when(r.timestamp, year=True)}</p>' if self.channel or r.timestamp else ""
         body = "" if self.rules else f'<p class="summary">{self.subject}</p>'
         if r.processing_status is ProcessingStatus.FALLBACK:
             body += f'<p class="note bad">{two("Відповіді немає, розібрати вручну", "No answer, a person has to read it")}: {escape(r.error or "")}</p>'
@@ -251,6 +252,7 @@ def one_set(key: str, note: tuple, results: list[ClassifiedRequest], gold: dict 
     button = lambda by, value, n, name: (  # noqa: E731
         f'<button type="button" data-by="{by}" data-value="{escape(value)}" aria-pressed="{str(by == "all").lower()}"{"" if n else " disabled"}>'
         f'<span class="name">{name}</span> <span class="count">{n}</span></button>')
+    turn = lambda by, uk, en: f'<button type="button" class="turn" data-turn="{by}" tabindex="-1" hidden {label(uk, en)}>{icon("back")}</button>'  # noqa: E731
     departments = Counter(t.data["target_department"] or "" for t in tickets)
     departments = sorted(departments.items(), key=lambda x: (not x[0], -x[1]))
     names = {d: _names("target_department", d) for d, _ in departments}
@@ -258,7 +260,7 @@ def one_set(key: str, note: tuple, results: list[ClassifiedRequest], gold: dict 
     column = lambda uk, en: f"<span>{two(uk, en)}</span>"  # noqa: E731
     return f"""<div class="set{" current" if first else ""}" id="{key}">
 <nav class="views" {label("Подання", "Views")}>
-<div class="strip"><h2>{two("Подання", "Views")}</h2>{"".join(button(*v) for v in views)}</div>
+{turn(-1, "Попередні подання", "Previous views")}<div class="strip"><h2>{two("Подання", "Views")}</h2>{"".join(button(*v) for v in views)}</div>{turn(1, "Ще подання", "More views")}
 <div class="departments"><h2>{two("Відділи", "Departments")}</h2>{"".join(button("department", d, n, two(*names[d])) for d, n in departments)}</div>
 <div class="choose"><select {label("Відділ", "Department")}>{option("all", "Відділ: усі", "Department: all")}{"".join(option(d, *(f"{name} {n}" for name in names[d])) for d, n in departments)}</select>{icon("down")}</div></nav>
 <section class="queue">
@@ -283,14 +285,14 @@ def own_message(hits: int, total: int) -> str:
     buttons = "".join(f'<li><button type="button">{two(*e)}</button></li>' for e in examples)
     return f"""<section class="own" id="own">
 <div class="form"><h2>{two("Своє повідомлення", "Your message")}</h2>
-<p>{two(f"Його розберуть правила за словами, просто в браузері. Це не модель: на складнішому наборі вони вгадали {hits} категорії з {total}.", f"Keyword rules will read it, right in your browser. They are not the model: on the harder set they got {hits} categories of {total} right.")}
+<p>{two(f"Його розберуть правила за словами, просто в браузері. Це не модель: на складнішому наборі вони вгадали {hits} категорії з {total}.", f"Keyword rules will read it, right in your browser. They are not the model: on the harder set they got only {hits} of {total} categories right.")}
 <span class="for-en" lang="en">Most of their words are Ukrainian; in English try “bug”, “report” or “asap”.</span></p>
 <textarea rows="5" spellcheck="false" {label("Напишіть або вставте повідомлення", "Write or paste a message")}></textarea>
 <p class="heard" role="status"></p></div>
 <div class="result scroll" tabindex="0" role="region" {label("Розібране повідомлення", "The message as a ticket")}>
 <p class="empty">{icon("queue")}{two("Тут з’явиться картка звернення", "The ticket will appear here")}</p>{card}</div>
 <div class="more"><h3>{two("Приклади", "Examples")}</h3><ul class="examples">{buttons}</ul>
-<h3>{two("Щоб відповіла модель", "To get the answer of the model")}</h3>
+<h3>{two("Щоб відповіла модель", "To get an answer from the model")}</h3>
 <p>{two("Потрібні Python і свій ключ Gemini у файлі .env. Повідомлення покладіть у CSV зі стовпцями id і raw_text:", "You need Python and your own Gemini key in the file .env. Put the messages in a CSV with the columns id and raw_text:")}</p>
 <pre><code>python main.py --input my.csv</code></pre>
 <p><a href="https://github.com/LatkoArtem/request-triage-llm#run-it">{two("Усі кроки в README", "All the steps, in the README")}</a></p></div>
