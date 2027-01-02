@@ -282,19 +282,21 @@ caption { padding-bottom: 16px; color: var(--text-3); font-size: var(--small); t
 // Вирази, пояснення і клітинки картки приходять із demo.py через html_report.py, тут лише їх застосування.
 const RULES = {{RULES}}
 // У JavaScript \b і \w не знають кирилиці. У Python пробіли перед пошуком зведено до одного, тут шукаємо в тексті як є
-const letter = '[\\p{L}\\p{N}_]', edge = `(?:(?<=${letter})(?!${letter})|(?<!${letter})(?=${letter}))`
+const letter = '[a-z0-9_а-яґєіїё]', edge = `(?:(?<=${letter})(?!${letter})|(?<!${letter})(?=${letter}))`
 const compile = (source) => new RegExp(source.replaceAll(' ', '\\s+').replaceAll('\\b', edge).replaceAll('\\w', letter), 'giu')
+// Літери, яких немає у виразах, стають «ъ» тієї самої довжини. З усією таблицею Unicode в кожному виразі їхня підготовка тривала у 20 разів довше
+const known = new RegExp(letter, 'iu'), plain = (text) => text.replace(/[\p{L}\p{N}]/gu, (c) => known.test(c) ? c : 'ъ'.repeat(c.length))
 const rules = Object.fromEntries(Object.entries(RULES.rules).map(([field, list]) => [field, list.map(([value, source]) => [value, compile(source)])]))
 
 // Те саме, що demo.classify. words: де в тексті стоять усі слова правил, що спрацювали
 function triage(text) {
-  const words = []
+  const words = [], seen = plain(text)
   const first = (field) => {
     for (const [value, rule] of rules[field]) {
-      const found = [...text.matchAll(rule)]
+      const found = [...seen.matchAll(rule)].map((m) => [m.index, m.index + m[0].length])
       if (!found.length) continue
-      words.push(...found.map((m) => [m.index, m.index + m[0].length]))
-      return [value, found[0][0].replace(/\s+/g, ' ')]
+      words.push(...found)
+      return [value, text.slice(...found[0]).replace(/\s+/g, ' ')]
     }
     return [null, '']
   }
