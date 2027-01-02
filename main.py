@@ -42,10 +42,15 @@ DEDUP_CACHE_FILE = OUTPUT_DIR / "dedup_cache.json"
 
 
 def load_requests(path: Path) -> list[dict]:
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f, restval="")
-        rows = list(reader)
-    absent = {"id", "raw_text"} - set(reader.fieldnames or [])
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f, restval="")
+            columns, rows = reader.fieldnames, list(reader)
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} не в кодуванні UTF-8. Збережи файл у UTF-8, в Excel це «CSV UTF-8».") from None
+    if not columns:
+        raise ValueError(f"{path} порожній. Потрібні колонки id і raw_text.")
+    absent = {"id", "raw_text"} - set(columns)
     if absent:
         raise ValueError(f"У {path} немає колонок: {', '.join(sorted(absent))}. Роздільник має бути комою.")
     if not rows:
@@ -234,13 +239,19 @@ async def run(
     send_telegram_digest(results)
 
 
+def positive(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"потрібне ціле число від 1, а не «{text}»")
+    return int(text)
+
+
 def main() -> None:
     # Windows без цього пише в канал чи файл своїм кодуванням, і кирилиця псується.
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Тріаж вхідних запитів до AI-юніту")
     parser.add_argument("--input", type=Path, default=Path("input_requests.csv"))
-    parser.add_argument("--limit", type=int, default=None, help="обробити лише перші N рядків")
+    parser.add_argument("--limit", type=positive, default=None, help="обробити лише перші N рядків")
     parser.add_argument(
         "--concurrency",
         type=int,

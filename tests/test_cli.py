@@ -113,11 +113,20 @@ def test_own_file_with_an_unusual_name(project):
     ("id,raw_text\n,привіт\n", "рядки без id"),
     ("id,raw_text\n1,а\n1,б\n", "id 1 повторюється"),
     ("id,raw_text\n1,треба звіт, терміново\n", "зайві колонки"),
+    ("", "порожній"),
+    ("id,raw_text\n1,привіт\n".encode("cp1251"), "не в кодуванні UTF-8"),
 ])
 def test_broken_file_is_explained(project, text, expected):
-    (project / "bad.csv").write_text(text, "utf-8")
+    (project / "bad.csv").write_bytes(text if isinstance(text, bytes) else text.encode())
     code, out = cli(project, "main.py", "--demo", "--input", "bad.csv")
     assert code == 1 and expected in out and "Traceback" not in out
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "три"])
+def test_limit_below_one_is_refused(project, limit):
+    code, out = cli(project, "main.py", "--demo", "--limit", limit)
+    assert code == 2 and "потрібне ціле число від 1" in out
+    assert not (project / "output/demo").exists()
 
 
 def test_unknown_id_or_missing_file_is_explained(project):
