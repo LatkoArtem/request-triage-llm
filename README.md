@@ -7,20 +7,20 @@
 
 Reads a CSV of free-form messages, as people write them in Slack, Telegram and email, and gives each one a category, a department, a priority and a list of actions. It is for an internal team that gets requests from everyone else and has to decide what to do first. A Gemini model reads the messages, the code checks its answers.
 
-**[Open the live demo](https://latkoartem.github.io/request-triage-llm/)**: the saved run of the model as the queue of a support desk, in English and Ukrainian. Open "Ask first" or "Unlike the label" to see the hard cases.
+**[Open the live demo](https://latkoartem.github.io/request-triage-llm/)**: the saved run of the model as the queue of a support desk, in English and Ukrainian. Open "Ask first" or "Mistakes" to see the hard cases. In "Your message" you can write your own: keyword rules answer it right in the browser, not the model. For your own messages and the model, see [Run it](#run-it).
 
-<img src="assets/screens/demo.webp" alt="The queue in English: on the left requests with priority, department, category and channel, on the right the open one. It shows the message as it was written, then what the program understood: the subject, what to do, and every field next to the label written by hand" width="100%">
+<img src="assets/screens/demo.webp" alt="The queue in English: on the left requests with priority, department, category and channel, on the right the open one. It shows the message as it was written, then what Gemini understood: the subject, what to do, and every field next to the correct answer" width="100%">
 
 This is a test assignment for an AI Engineer position. The messages, the prompt and the comments in the code are in Ukrainian. The harder set of messages, its labels, the page and the English translation were added later and are not part of the assignment.
 
-| Same as my label | Gemini, first set | Demo rules, first set | Demo rules, harder set | One label for all, harder set |
+| Same as my label | Gemini, first set | Keyword rules, first set | Keyword rules, harder set | Always the most common answer, harder set |
 |---|---|---|---|---|
 | Category | 17/18 | 17/18 | 2/20 | 8/20 |
 | Department | 18/18 | 18/18 | 9/20 | 4/20 |
 | Priority | 18/18 | 18/18 | 9/20 | 8/20 |
-| Needs clarification | 18/18 | 17/18 | 17/20 | 17/20 |
+| Ask first (`needs_clarification`) | 18/18 | 17/18 | 17/20 | 17/20 |
 
-The demo rules are keywords written for the first set, and there they score almost the same as Gemini. So the first set does not show what the model is worth. On the harder set the rules fall apart. Gemini has not been run on the harder set yet, this needs a key. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
+The keyword rules in `demo.py` were written for the first set, and there they score almost the same as Gemini. So the first set does not show what the model is worth. On the harder set the rules fall apart. Gemini has not been run on the harder set yet, this needs a key. All numbers come from `evaluate.py`, and [the section about quality](#how-good-are-the-answers) explains their limits.
 
 <img src="assets/divider.webp" alt="" width="100%">
 
@@ -28,7 +28,7 @@ The demo rules are keywords written for the first set, and there they score almo
 
 ```mermaid
 flowchart LR
-  A["Messages<br/>CSV"]:::warm --> B["Gemini<br/>or demo rules"]:::soft --> C["Checks<br/>Pydantic, retries"]:::soft --> D["Duplicates<br/>second pass"]:::soft --> E["Tickets<br/>and a report"]:::cool
+  A["Messages<br/>CSV"]:::warm --> B["Gemini<br/>or keyword rules"]:::soft --> C["Checks<br/>Pydantic, retries"]:::soft --> D["Duplicates<br/>second pass"]:::soft --> E["Tickets<br/>and a report"]:::cool
   E ~~~ F[" "]:::gap ~~~ G[" "]:::gap
   classDef warm fill:#0C0F18,stroke:#FF4A1C,color:#F4F6FF
   classDef soft fill:#0C0F18,stroke:#FFB35C,color:#F4F6FF
@@ -45,7 +45,7 @@ Message `REQ-005` from Telegram. In English: "URGENT. By tonight we need a list 
 понад 50к за травень, бухгалтерія просить терміново. можете швидко?
 ```
 
-Part of the saved answer in `output/output.json`: a report for the finance department, high priority, deadline "today by the evening".
+Part of the saved answer in `output/output.json`: a report for the finance department, high priority, deadline "by this evening".
 
 ```json
 {
@@ -61,7 +61,7 @@ Part of the saved answer in `output/output.json`: a report for the finance depar
 
 The search for duplicates is a separate step for a reason. `REQ-013` asks for "the same Google Ads report" as a colleague, and only a look at all the messages shows that this is `REQ-001`.
 
-The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the page in `html_report.py` and `report_page.html`, the demo rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
+The calls to Gemini are in `llm_client.py`, the fields in `schema.py`, the report and its checks in `report.py`, the page in `html_report.py` and `report_page.html`, the keyword rules in `demo.py`, Google Sheets and Telegram in `integrations.py`. `main.py` puts them together.
 
 ## What comes out
 
@@ -95,7 +95,7 @@ Some fields need a word of explanation:
 - **The search for duplicates fails.** It gets the same three attempts. After that the tickets are saved without links between them, and the report says that the search did not finish. The next run repeats only this step.
 - **Every message fails**, for example because the quota is used up. The program stops with the reason and keeps the files of the previous run.
 - **The model is not sure.** Answers with a confidence under 0.6 get their own section in the report. In the saved run these were "guys, need a bot" and "we would like some table".
-- **The answer contradicts itself.** Rules look for a vague message without questions, a clear one without actions, an out-of-scope one with high priority, a deadline with low priority, and duplicates in different categories. In the saved run they found that "not urgent" was stored as a deadline. The prompt was corrected after that. They also flagged `REQ-001` and `REQ-013`, two duplicates in different categories. My labels have the same split, so the first table counts both as correct.
+- **The answer contradicts itself.** Rules look for a vague message without questions, a clear one without actions, an out-of-scope one with high priority, a deadline with low priority, and duplicates in different categories. In the saved run they found that "not urgent" was stored as a deadline, the demo shows this in `REQ-014`. The prompt was corrected after that. They also flagged `REQ-001` and `REQ-013`, two duplicates in different categories. My labels have the same split, so the first table counts both as correct.
 
 ## How good are the answers
 
@@ -113,9 +113,13 @@ The numbers are not accuracy on new messages, for three reasons:
 
 The set is useful for one thing: it shows when a change of the prompt breaks what worked before.
 
-**The harder set.** `hard_requests.csv` has 20 more messages, which I invented. They avoid the words that rules look for: irony ("Wonderful, the spending figures on the screen are all zeros again"), three requests in one message, a calm "everything is on fire" about an office party, and an outage told without any urgent word. The labels in `hard_gold.csv` were [committed](https://github.com/LatkoArtem/request-triage-llm/pull/2/commits/042f3bbd307f2eca502a2a6b470cbcc1b9b538c5) before the first run and have not been changed since. They are the opinion of one person, and some of them can be argued with.
+**The harder set.** `hard_requests.csv` has 20 more messages, which I invented. They either avoid the words that the rules look for or use them in another sense: irony ("Wonderful, the spending figures on the screen are all zeros again"), three requests in one message, a calm "everything is on fire" about an office party, and an outage told without any urgent word. The labels in `hard_gold.csv` were [committed](https://github.com/LatkoArtem/request-triage-llm/pull/2/commits/042f3bbd307f2eca502a2a6b470cbcc1b9b538c5) before the first run and have not been changed since. They are the opinion of one person, and some of them can be argued with.
 
-The rules get the category right in 2 of 20, which is worse than one label for everything (8 of 20). They read "thanks for the bot, only it has been silent since last night" as a thank-you note.
+The rules get the category right in 2 of 20, which is worse than always giving the most common answer (8 of 20). They read "thanks for the bot, only it has been silent since last night" as a thank-you note. They also miss the only pair of messages about the same thing, `REQ-117` and `REQ-120`.
+
+The demo runs the same rules on a message of yours and marks the words they reacted to:
+
+<img src="assets/screens/own.webp" alt="Your message: the text about the silent bot on the left, the ticket on the right. The word thanks is marked, the category is Out of scope, the priority is Normal" width="100%">
 
 **Which model.** The Gemini numbers come from `gemini-3.5-flash` and version 2 of the prompt, run on 1 August 2026. The answers themselves do not name the model, so [`output/README.md`](output/README.md) keeps these facts next to them. The code now uses `gemini-3.6-flash` and version 3, which changes only the rule for deadlines. This pair has not been run on the whole file. The old run cannot be repeated, because Google now [sends requests for 3.5 Flash to 3.6 Flash](https://aistudio.google.com/docs/deprecations). I did not compare other models.
 
@@ -142,14 +146,21 @@ python main.py --demo --input hard_requests.csv
 python evaluate.py output/demo/output.json hard_gold.csv
 ```
 
-`python html_report.py site` builds the page of the live demo. Its font is Fira Sans, the files and their license are in `fonts`.
+Your own messages go into a CSV file in UTF-8 with the columns `id` and `raw_text`. Without a key the same rules read them, and they are often wrong:
+
+```bash
+python main.py --demo --input my.csv
+```
+
+`python html_report.py site` builds the page of the live demo. It takes the rules for "Your message" from `demo.py`. Its font is Fira Sans, the files and their license are in `fonts`.
 
 ### With the model
 
 Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. A key is free in [Google AI Studio](https://aistudio.google.com/apikey). Google [uses what you send with a free key](https://aistudio.google.com/docs/pricing) to improve its products, so do not send real internal messages with it.
 
 ```bash
-python main.py
+python main.py --input my.csv  # your messages
+python main.py                 # the 18 messages of the assignment
 python evaluate.py
 ```
 
@@ -189,7 +200,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the page, the numbers of the first set in the table, and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
+The tests replay the saved answers through the real Gemini SDK and compare the files with those in `output`. They also cover a used-up quota, a refused key or model, a cut-off answer, a corrected message, a failed search for duplicates, the options above, broken input files, the demo, the page, every number of the table at the top, the rules in the browser, which have to answer all 38 messages exactly like `demo.py` (this needs Node.js), and the requests to Google Sheets and Telegram. GitHub Actions runs them on every pull request, together with the demo and the Docker image.
 
 What was checked and how:
 

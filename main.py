@@ -5,7 +5,7 @@
 
     python main.py
     python main.py --limit 3 --concurrency 2
-    python main.py --demo      # без ключа: прості правила замість моделі
+    python main.py --demo      # без ключа: правила за словами замість моделі
 """
 
 import argparse
@@ -42,10 +42,15 @@ DEDUP_CACHE_FILE = OUTPUT_DIR / "dedup_cache.json"
 
 
 def load_requests(path: Path) -> list[dict]:
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f, restval="")
-        rows = list(reader)
-    absent = {"id", "raw_text"} - set(reader.fieldnames or [])
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f, restval="")
+            columns, rows = reader.fieldnames, list(reader)
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} не в кодуванні UTF-8. Збережи файл у UTF-8, в Excel це «CSV UTF-8».") from None
+    if not columns:
+        raise ValueError(f"{path} порожній. Потрібні колонки id і raw_text.")
+    absent = {"id", "raw_text"} - set(columns)
     if absent:
         raise ValueError(f"У {path} немає колонок: {', '.join(sorted(absent))}. Роздільник має бути комою.")
     if not rows:
@@ -192,10 +197,11 @@ async def run(
     out = OUTPUT_DIR / "demo" if demo_mode else OUTPUT_DIR
     out.mkdir(parents=True, exist_ok=True)
     if demo_mode:
-        print(f"ДЕМО: {len(rows)} запитів розбирають прості правила з demo.py, а не модель.")
+        print(f"ДЕМО: {len(rows)} запитів розбирають правила за словами з demo.py, а не модель.")
         results = [demo.classify(row) for row in rows]
         groups, complete = demo.duplicate_groups(results), True
-        source = "Демо: поля заповнили прості правила з `demo.py`, а не мовна модель."
+        source = "Демо: поля заповнили правила за словами з `demo.py`, а не мовна модель."
+        source_en = "Demo: keyword rules from demo.py filled in the fields, not a language model."
     else:
         get_client()  # без ключа зупиняємось тут, до запису файлів
         print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
@@ -211,6 +217,7 @@ async def run(
         print("Шукаю дублікати...")
         groups, complete = await dedup_groups(results, no_cache)
         source = f"Модель: `{MODEL}`, промпт {PROMPT_VERSION}."
+        source_en = f"Model: {MODEL}, prompt {PROMPT_VERSION}."
 
     apply_duplicate_groups(results, groups)
     payload = [r.model_dump(mode="json") for r in results]
@@ -219,8 +226,8 @@ async def run(
     )
     (out / "report.md").write_text(build_report(results, source, complete), encoding="utf-8")
     (out / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
-    note = source.replace("`", "")
-    (out / "report.html").write_text(page([("run", ("", ""), (note, note), results, None)]), encoding="utf-8")
+    note = (source.replace("`", ""), source_en)
+    (out / "report.html").write_text(page([("run", ("", ""), note, results, None)]), encoding="utf-8")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
     print(f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.")
@@ -234,13 +241,19 @@ async def run(
     send_telegram_digest(results)
 
 
+def positive(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"потрібне ціле число від 1, а не «{text}»")
+    return int(text)
+
+
 def main() -> None:
     # Windows без цього пише в канал чи файл своїм кодуванням, і кирилиця псується.
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Тріаж вхідних запитів до AI-юніту")
     parser.add_argument("--input", type=Path, default=Path("input_requests.csv"))
-    parser.add_argument("--limit", type=int, default=None, help="обробити лише перші N рядків")
+    parser.add_argument("--limit", type=positive, default=None, help="обробити лише перші N рядків")
     parser.add_argument(
         "--concurrency",
         type=int,
@@ -254,7 +267,7 @@ def main() -> None:
         "--only", help="обробити лише вказані id через кому, напр. REQ-002,REQ-017"
     )
     parser.add_argument(
-        "--demo", action="store_true", help="без ключа: прості правила замість моделі, результат в output/demo"
+        "--demo", action="store_true", help="без ключа: правила за словами замість моделі, результат в output/demo"
     )
     args = parser.parse_args()
     try:

@@ -44,6 +44,10 @@ def test_demo_needs_no_key_and_does_not_touch_the_saved_run(project):
     assert len(rows) == 18 and {r["processing_status"] for r in rows} == {"demo"}
     assert {r["id"]: r["related_request_ids"] for r in rows}["REQ-013"] == ["REQ-001"]
     assert "> Демо:" in (project / "output/demo/report.md").read_text("utf-8")
+    page = (project / "output/demo/report.html").read_text("utf-8")
+    assert "Demo: keyword rules from demo.py filled in the fields, not a language model." in page
+    assert "Демо: поля заповнили правила за словами з demo.py, а не мовна модель." in page  # та сама назва, що в картці
+    assert "By this evening" in page and "by the end of the month" in page  # строки теж перекладено
 
 
 def test_without_a_key_the_run_stops_before_writing(project):
@@ -113,11 +117,20 @@ def test_own_file_with_an_unusual_name(project):
     ("id,raw_text\n,привіт\n", "рядки без id"),
     ("id,raw_text\n1,а\n1,б\n", "id 1 повторюється"),
     ("id,raw_text\n1,треба звіт, терміново\n", "зайві колонки"),
+    ("", "порожній"),
+    ("id,raw_text\n1,привіт\n".encode("cp1251"), "не в кодуванні UTF-8"),
 ])
 def test_broken_file_is_explained(project, text, expected):
-    (project / "bad.csv").write_text(text, "utf-8")
+    (project / "bad.csv").write_bytes(text if isinstance(text, bytes) else text.encode())
     code, out = cli(project, "main.py", "--demo", "--input", "bad.csv")
     assert code == 1 and expected in out and "Traceback" not in out
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "три"])
+def test_limit_below_one_is_refused(project, limit):
+    code, out = cli(project, "main.py", "--demo", "--limit", limit)
+    assert code == 2 and "потрібне ціле число від 1" in out
+    assert not (project / "output/demo").exists()
 
 
 def test_unknown_id_or_missing_file_is_explained(project):

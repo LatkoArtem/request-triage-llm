@@ -1,5 +1,5 @@
 """
-Демо без ключа: замість Gemini поля заповнюють прості правила за ключовими словами.
+Демо без ключа: замість Gemini поля заповнюють правила за словами.
 
     python main.py --demo
 
@@ -46,7 +46,9 @@ DEPARTMENT_RULES = [
 
 HIGH = r"\b(горить|терміново|asap|сьогодні|завтра|злама\w*)\b"
 LOW = r"\b(не горить|дякую|теоретичн\w*|просто цікаво|просто хочу зрозуміти|закупити)\b"
+PRIORITY_RULES = [(Priority.LOW, LOW), (Priority.HIGH, HIGH)]  # LOW перше: «не горить» містить «горить»
 DEADLINE = r"\b(сьогодні до вечора|до кінця (?:дня|тижня|місяця)|до (?:понеділка|вівторка|середи|четверга|п'ятниці)|сьогодні|завтра)\b"
+ENOUGH_WORDS = 5  # чотири слова на кшталт "нам би табличку якусь" не сказали, що саме робити
 SAME_TASK = r"\b(той самий|та сама|те саме|the same)\b"
 
 QUESTIONS = [
@@ -55,12 +57,27 @@ QUESTIONS = [
 ]
 QUESTIONS_EN = ["Which task or process should it cover?", "Where does the data come from and where should the result go?"]  # для html_report.py
 
+# Чому такий пріоритет: українською для output.json, англійською для html_report.py
+REASONS = {
+    "word": ("Правило знайшло в тексті «{}».", "The rule found {} in the text."),
+    "short": ("Повідомлення надто коротке.", "The message is too short."),
+    "none": ("Слів про терміновість немає.", "No words about urgency."),
+}
+# Що означають слова з HIGH і LOW, за початком слова. Чого тут немає, те й так англійською
+MEANING = {
+    "терміново": "urgent", "горить": "on fire", "сьогодні": "today", "завтра": "tomorrow", "злама": "broken",
+    "не горить": "no rush", "дякую": "thank you", "теоретичн": "theoretical", "просто цікаво": "just curious",
+    "просто хочу зрозуміти": "just want to understand", "закупити": "buy",
+}
+
 
 def reason_en(reason: str) -> str:
-    """Те саме пояснення пріоритету англійською, для html_report.py. Слово лишається таким, як у тексті."""
-    word = re.search("«(.*)»", reason)
-    return f"Demo rule: the text has “{word.group(1)}”." if word else (
-        "Demo rule: the message is too short." if "короткий" in reason else "Demo rule: no words about urgency.")
+    """Те саме пояснення пріоритету англійською. Слово лишається таким, як у тексті, поруч його значення."""
+    if found := re.search("«(.*)»", reason):
+        word = found.group(1)
+        meaning = next((en for uk, en in MEANING.items() if word.lower().startswith(uk)), "")
+        return REASONS["word"][1].format(f"“{word}”" + (f" ({meaning})" if meaning else ""))
+    return next(en for uk, en in REASONS.values() if uk == reason)
 
 
 def _find(pattern: str, text: str) -> str:
@@ -68,8 +85,9 @@ def _find(pattern: str, text: str) -> str:
     return match.group(0) if match else ""
 
 
-def _first(rules: list, text: str, default):
-    return next((value for value, pattern in rules if _find(pattern, text)), default)
+def _first(rules: list, text: str) -> tuple:
+    """Значення першого правила, що спрацювало, і слово, на якому воно спрацювало."""
+    return next(((value, word) for value, pattern in rules if (word := _find(pattern, text))), (None, ""))
 
 
 def _language(text: str) -> Language:
@@ -79,24 +97,13 @@ def _language(text: str) -> Language:
     return Language.UK if cyrillic >= latin else Language.EN
 
 
-def _priority(text: str) -> tuple[Priority, str]:
-    if word := _find(LOW, text):
-        return Priority.LOW, word
-    if word := _find(HIGH, text):
-        return Priority.HIGH, word
-    return Priority.MEDIUM, ""
-
-
 def classify(row: dict) -> ClassifiedRequest:
     raw = row.get("raw_text") or ""
     text = " ".join(raw.split())
-    category = _first(CATEGORY_RULES, text, None)
+    category, _ = _first(CATEGORY_RULES, text)
     out_of_scope = category is Category.OUT_OF_SCOPE
-    # Чотири слова на кшталт "нам би табличку якусь" не сказали, що саме робити.
-    vague = not out_of_scope and len(text.split()) < 5
-    priority, word = _priority(text)
-    if vague and not word:
-        priority = Priority.LOW
+    vague = not out_of_scope and len(text.split()) < ENOUGH_WORDS
+    priority, word = _first(PRIORITY_RULES, text)
     asks = category not in (None, Category.OUT_OF_SCOPE, Category.QUESTION_CONSULTATION)
     summary = text if len(text) <= 120 else text[:119].rstrip() + "…"
 
@@ -108,13 +115,11 @@ def classify(row: dict) -> ClassifiedRequest:
         language=_language(text),
         short_summary=summary or "[порожнє повідомлення]",
         category=category or Category.QUESTION_CONSULTATION,
-        target_department=_first(DEPARTMENT_RULES, text, Department.UNKNOWN),
+        target_department=_first(DEPARTMENT_RULES, text)[0] or Department.UNKNOWN,
         requested_actions=[summary] if asks else [],
         mentioned_deadline=_find(DEADLINE, text),
-        priority=priority,
-        priority_reason=f"Правило демо: у тексті є «{word}»." if word
-        else "Правило демо: запит надто короткий." if vague
-        else "Правило демо: слів про терміновість немає.",
+        priority=priority or (Priority.LOW if vague else Priority.MEDIUM),
+        priority_reason=REASONS["word" if word else "short" if vague else "none"][0].format(word),
         needs_clarification=vague,
         clarifying_questions=QUESTIONS if vague else [],
         confidence=0.9 if category else 0.3,
