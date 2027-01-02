@@ -44,6 +44,9 @@ def test_demo_needs_no_key_and_does_not_touch_the_saved_run(project):
     assert len(rows) == 18 and {r["processing_status"] for r in rows} == {"demo"}
     assert {r["id"]: r["related_request_ids"] for r in rows}["REQ-013"] == ["REQ-001"]
     assert "> Демо:" in (project / "output/demo/report.md").read_text("utf-8")
+    page = (project / "output/demo/report.html").read_text("utf-8")
+    assert "Demo: keyword rules from demo.py filled in the fields, not a language model." in page
+    assert "By this evening" in page and "by the end of the month" in page  # строки теж перекладено
 
 
 def test_without_a_key_the_run_stops_before_writing(project):

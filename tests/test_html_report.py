@@ -1,11 +1,19 @@
-"""HTML-звіт показує кожне повідомлення, екранує чужий текст і бере числа з evaluate.py."""
+"""HTML-звіт показує кожне повідомлення, екранує чужий текст, бере числа з evaluate.py, а правила з demo.py."""
 
+import csv
+import json
+import os
 import re
+import shutil
+import subprocess
+
+import pytest
 
 import demo
 import html_report
 from evaluate import GOLD, load_gold, score
 from main import load_requests
+from schema import Category
 
 
 FILES = ("input_requests.csv", "hard_requests.csv")
@@ -22,7 +30,7 @@ def test_site_has_every_message_and_real_numbers(tmp_path):
     hard = {r["id"]: demo.classify(r).model_dump(mode="json") for r in load_requests(html_report.HERE / "hard_requests.csv")}
     gold = load_gold(html_report.HERE / "hard_gold.csv")
     hits, _ = score(gold, hard)
-    row = re.search(r"Needs a question</span></th>(<td style.*?)</tr>", html).group(1)
+    row = re.search(r"Ask first</span></th>(<td style.*?)</tr>", html).group(1)
     never = sum(not g["needs_clarification"] for g in gold.values())
     assert re.findall(r"<td[^>]*>(.*?)</td>", row) == ["18/18", "17/18", f"{hits['needs_clarification']}/20", f"{never}/20"]
 
@@ -36,10 +44,10 @@ def test_page_is_one_file_that_opens_from_the_disk(tmp_path):
 
 
 def test_wrong_field_stands_next_to_its_label(tmp_path):
-    """REQ-101: правила сказали «звичайний, питання, відділ не названо», мітка каже інше."""
+    """REQ-101: правила сказали «звичайний, питання, відділ не визначено», а правильно інакше."""
     html_report.build_site(tmp_path)
     card = (tmp_path / "index.html").read_text("utf-8").split('id="REQ-101"')[1].split("</article>")[0]
-    assert "3 of 4 fields differ from the label" in card
+    assert "3 of 4 fields are wrong" in card
     rows = [re.sub(r"<[^>]*>", " ", r).split() for r in re.findall(r"<tr class=wrong>(.*?)</tr>", card)]
     assert [r[-1] for r in rows] == ["Urgent", "Bug", "Finance"]
 
@@ -66,9 +74,105 @@ def test_rules_speak_for_themselves_and_not_for_the_model():
     html = one(load_requests(html_report.HERE / "input_requests.csv")[1], saved=True)
     assert all(q in html for q in demo.QUESTIONS_EN)
     assert "A request for a bot without any details" not in html
-    for text, reason in (("все горить, допоможіть нам усім", "Demo rule: the text has “горить”."), ("табличку", "Demo rule: the message is too short."),
-                         ("зробіть нам новий звіт по кампаніях", "Demo rule: no words about urgency.")):
+    for text, reason in (("все горить, допоможіть нам усім", "The rule found “горить” (on fire) in the text."), ("табличку", "The message is too short."),
+                         ("зробіть нам новий звіт asap", "The rule found “asap” in the text."), ("зробіть нам новий звіт по кампаніях", "No words about urgency.")):
         assert reason in one({"id": "X-1", "raw_text": text})
+
+
+def test_english_reader_sees_why_a_ukrainian_word_decided():
+    """Під перекладом стоїть слово, якого в ньому немає: поруч має бути його значення і слово «оригінал»."""
+    row = next(r for r in load_requests(html_report.HERE / "hard_requests.csv") if r["id"] == "REQ-104")
+    assert "The rule found “терміново” (urgent) in the original." in one(row)
+    words = [w for w in re.split(r"[()|]|\\b", demo.HIGH + "|" + demo.LOW) if re.match("[а-яіїєґ]", w)]
+    for word in (w.replace(r"\w*", "ся") for w in words):
+        assert re.search(r"“.*” \(.+\)", demo.reason_en(demo.REASONS["word"][0].format(word))), word
+
+
+def card_of(html: str, rid: str) -> str:
+    return html.split(f' id="{rid}"')[1].split("</article>")[0]
+
+
+def test_default_category_does_not_look_like_an_answer(tmp_path):
+    """У 17 повідомленнях складнішого набору жодне правило категорії не спрацювало."""
+    html_report.build_site(tmp_path)
+    html = (tmp_path / "index.html").read_text("utf-8")
+    hard = load_requests(html_report.HERE / "hard_requests.csv")
+    unmatched = {r["id"] for r in hard if demo.classify(r).confidence == 0.3}
+    assert len(unmatched) == 17
+    assert {r["id"] for r in hard if "no rule matched" in card_of(html, r["id"])} == unmatched
+    assert html.split('id="own"')[0].count('<span class="tag category default">') == 2 * len(unmatched)  # рядок і картка
+
+
+def test_card_says_what_the_checks_found_and_names_the_original(tmp_path):
+    html_report.build_site(tmp_path)
+    html = (tmp_path / "index.html").read_text("utf-8")
+    assert "a due date does not fit a low priority" in card_of(html, "REQ-014")  # «не горить» записано як строк
+    assert "a due date does not fit a low priority" not in card_of(html, "REQ-005")
+    assert "Original in Ukrainian" in card_of(html, "REQ-001")
+    assert "Original in Ukrainian" not in card_of(html, "REQ-006") and ">Original<" in card_of(html, "REQ-006")  # лист англійською
+
+
+def test_page_admits_the_missed_pair(tmp_path):
+    html_report.build_site(tmp_path)
+    with (html_report.HERE / "hard_gold.csv").open(encoding="utf-8") as f:
+        pairs = {tuple(sorted((r["id"], r["related"]))) for r in csv.DictReader(f) if r["related"]}
+    assert pairs == {("REQ-117", "REQ-120")}
+    assert demo.duplicate_groups([demo.classify(r) for r in load_requests(html_report.HERE / "hard_requests.csv")]) == []
+    assert "REQ\u2011117 and REQ\u2011120, are about the same thing. The rules did not find this pair." in (tmp_path / "index.html").read_text("utf-8")
+
+
+def test_empty_message_is_named_in_both_languages():
+    html = one({"id": "X-1", "raw_text": ""})
+    assert "[порожнє повідомлення]" in html and "[empty message]" in html
+
+
+def in_browser(texts: list[str]) -> list[dict]:
+    """Виконує в Node скрипт сторінки, який розбирає власне повідомлення."""
+    script = re.search(r'<script id="rules">(.*?)</script>', one({"id": "X-1", "raw_text": "звіт"}), re.S).group(1)
+    run = subprocess.run(["node", "-"], input=f"{script}\nconsole.log(JSON.stringify({json.dumps(texts)}.map(triage)))".encode(), capture_output=True)
+    assert run.returncode == 0, run.stderr.decode()
+    return json.loads(run.stdout)
+
+
+needs_node = pytest.mark.skipif(not shutil.which("node") and not os.getenv("CI"), reason="немає Node.js")
+TRICKY = [
+    "", "   ", "бот", "БОТ!", "у нас багато роботи й нова робота", "наш чатбот мовчить другий день поспіль", "бот_2 не відповідає нікому з нас", "2бот", "(бот)",
+    "треба\n\nGoogle \t Ads   звіт\u00a0до  кінця\nтижня", "Не  горить, але зробіть звіт завтра", "ЗЛАМАЛОСЯ все, що було вчора", "злама", "не злама-лось, а просто так стоїть",
+    "Їжак просить bug-report ASAP будь ласка", "дякую", "питання теоретичне: чи можна взагалі", "до п'ятниці, не пізніше, бо буде пізно", "до п’ятниці, не пізніше, бо буде пізно",
+]
+
+
+@needs_node
+def test_page_answers_exactly_like_demo_py():
+    """Ті самі вирази, але інша мова: \\b і \\w у JavaScript без заміни не знають кирилиці."""
+    texts = [r["raw_text"] for name in FILES for r in load_requests(html_report.HERE / name)]
+    assert len(texts) == 38
+    for text, got in zip(texts + TRICKY, in_browser(texts + TRICKY), strict=True):
+        r = demo.classify({"id": "X-1", "raw_text": text})
+        want = r.model_dump(mode="json", include={"category", "target_department", "priority", "mentioned_deadline", "needs_clarification"})
+        want["priority_reason"] = [r.priority_reason, demo.reason_en(r.priority_reason)]
+        if r.confidence < 0.5:
+            want["category"] = None  # сторінка каже, що це типове значення
+        words = got.pop("words")
+        assert got == want, text
+        assert bool(words) == bool(r.confidence > 0.5 or got["target_department"] or "«" in r.priority_reason or r.mentioned_deadline), text
+
+
+@needs_node
+def test_page_takes_the_rules_from_demo_py(monkeypatch):
+    assert in_browser(["потрібен самокат для курʼєра, дуже"])[0]["category"] is None
+    monkeypatch.setattr(demo, "CATEGORY_RULES", [(Category.INTEGRATION, r"\b(самокат\w*)\b")])
+    [got] = in_browser(["потрібен самокат для курʼєра, дуже"])
+    assert got["category"] == "інтеграція" and got["words"] == [[9, 16]]
+
+
+@needs_node
+def test_every_word_of_the_rule_is_highlighted():
+    """«сьогодні» двічі: воно і термінове, і початок строку. «бота» не чіпаємо, бо категорію дало «Зламався»."""
+    text = "Зламався звіт бота,\nтерміново, сьогодні до\nвечора"
+    [got] = in_browser([text])
+    assert sorted({text[a:b] for a, b in got["words"]}) == ["Зламався", "сьогодні", "сьогодні до\nвечора", "терміново"]
+    assert got["mentioned_deadline"] == "сьогодні до вечора"
 
 
 def test_message_text_cannot_become_markup():

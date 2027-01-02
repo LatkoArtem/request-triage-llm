@@ -201,6 +201,7 @@ async def run(
         results = [demo.classify(row) for row in rows]
         groups, complete = demo.duplicate_groups(results), True
         source = "Демо: поля заповнили прості правила з `demo.py`, а не мовна модель."
+        source_en = "Demo: keyword rules from demo.py filled in the fields, not a language model."
     else:
         get_client()  # без ключа зупиняємось тут, до запису файлів
         print(f"Класифікую {len(rows)} запитів (паралельно по {concurrency})...")
@@ -216,6 +217,7 @@ async def run(
         print("Шукаю дублікати...")
         groups, complete = await dedup_groups(results, no_cache)
         source = f"Модель: `{MODEL}`, промпт {PROMPT_VERSION}."
+        source_en = f"Model: {MODEL}, prompt {PROMPT_VERSION}."
 
     apply_duplicate_groups(results, groups)
     payload = [r.model_dump(mode="json") for r in results]
@@ -224,8 +226,8 @@ async def run(
     )
     (out / "report.md").write_text(build_report(results, source, complete), encoding="utf-8")
     (out / "report.csv").write_text(build_csv(results), encoding="utf-8-sig")
-    note = source.replace("`", "")
-    (out / "report.html").write_text(page([("run", ("", ""), (note, note), results, None)]), encoding="utf-8")
+    note = (source.replace("`", ""), source_en)
+    (out / "report.html").write_text(page([("run", ("", ""), note, results, None)]), encoding="utf-8")
 
     failed = sum(1 for r in results if r.processing_status is ProcessingStatus.FALLBACK)
     print(f"\nГотово: {len(results)} запитів, помилок обробки — {failed}.")

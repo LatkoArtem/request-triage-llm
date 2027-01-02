@@ -3,6 +3,9 @@ HTML-звіт як робоче місце служби підтримки: че
 що людина написала і що з цього зрозуміла програма. Один файл без зовнішніх запитів,
 інтерфейс українською й англійською. Без JavaScript це звичайний список із посиланнями.
 
+На сторінці демо є ще місце для власного повідомлення. Його розбирають ті самі правила
+з demo.py просто в браузері: вирази йдуть у сторінку звідси, див. browser_rules().
+
     python html_report.py site    # сторінка демо: збережений прогін Gemini і складніший набір
 
 Після звичайного прогону main.py кладе такий самий report.html поруч з output.json.
@@ -23,7 +26,7 @@ from urllib.parse import quote
 
 import demo
 from evaluate import FIELDS, load_gold, score
-from schema import Category, ClassifiedRequest, Department, Priority, ProcessingStatus
+from schema import Category, ClassifiedRequest, Department, Language, Priority, ProcessingStatus
 
 HERE = Path(__file__).parent
 CATEGORY = {
@@ -33,11 +36,12 @@ CATEGORY = {
 DEPARTMENT = {
     Department.MARKETING: "Marketing", Department.SALES: "Sales", Department.ANALYTICS: "Analytics", Department.PM: "PM",
     Department.HR: "HR", Department.SMM: "SMM", Department.CONTENT: "Content", Department.FINANCE: "Finance",
-    Department.SUPPORT_IT: "Support", Department.UNKNOWN: "Not named",
+    Department.SUPPORT_IT: "Support", Department.UNKNOWN: "Unknown",
 }
 PRIORITY = {Priority.HIGH: ("Терміново", "Urgent"), Priority.MEDIUM: ("Звичайний", "Normal"), Priority.LOW: ("Низький", "Low")}
 FIELD = {"category": ("Категорія", "Category"), "target_department": ("Відділ", "Department"),
-         "priority": ("Пріоритет", "Priority"), "needs_clarification": ("Чи треба уточнити", "Needs a question")}
+         "priority": ("Пріоритет", "Priority"), "needs_clarification": ("Спершу уточнити", "Ask first")}
+NOT_NAMED = ("Не названо", "Not named")
 CHANNEL_ICON = {"slack": "hash", "telegram": "plane", "email": "mail"}
 MONTHS_UK = "січ лют бер кві тра чер лип сер вер жов лис гру".split()
 FONT = [("latin", "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD"),
@@ -52,7 +56,7 @@ def two(uk: str, en: str) -> str:
 
 
 def label(uk: str, en: str) -> str:
-    """Те саме для підпису, який бачить лише екранний диктор: мову міняє скрипт сторінки."""
+    """Те саме для підпису, у який не вкласти розмітки: мову міняє скрипт сторінки."""
     return f'aria-label="{escape(en)}" data-uk="{escape(uk)}" data-en="{escape(en)}"'
 
 
@@ -77,21 +81,57 @@ def _translations() -> dict[tuple[str, str], dict]:
     return {(r["id"], r["raw_text"]): english[r["id"]] for name in ("input_requests.csv", "hard_requests.csv") for r in rows(name)}
 
 
-def _value(field: str, value) -> str:
-    """Значення мітки людськими словами. З «питання/консультація» досить першого слова: рядок черги вузький."""
+ODD_DUE = f'<small class="odd">{two("Перевірка: строк не пасує до низького пріоритету", "Check: a due date does not fit a low priority")}</small>'
+
+
+def _names(field: str, value) -> tuple[str, str]:
+    """Значення людськими словами. З «питання/консультація» досить першого слова: рядок черги вузький."""
     short = lambda name: name[:1].upper() + name[1:].split("/")[0]  # noqa: E731
     if field == "category":
-        return two(short(value), CATEGORY[Category(value)])
+        return short(value), CATEGORY[Category(value)]
     if field == "target_department":
         dept = Department(value) if value else Department.UNKNOWN
-        return two(short(dept.value), DEPARTMENT[dept])
+        return short(dept.value), DEPARTMENT[dept]
     if field == "priority":
-        return two(*PRIORITY[Priority(value)])
-    return two("Так", "Yes") if value else two("Ні", "No")
+        return PRIORITY[Priority(value)]
+    return ("Так", "Yes") if value else ("Ні", "No")
 
 
-def _tag(field: str, value) -> str:
-    return f'<span class="tag {value if field == "priority" else "category"}">{_value(field, value)}</span>'
+def _value(field: str, value) -> str:
+    return two(*_names(field, value))
+
+
+def _tag(field: str, value, default: bool = False) -> str:
+    """default: правило не спрацювало, значення типове. Така мітка пунктирна."""
+    return f'<span class="tag {value if field == "priority" else "category"}{" default" if default else ""}">{_value(field, value)}</span>'
+
+
+def _cell(field: str, value, default: bool = False) -> str:
+    """Те саме для картки: тут є місце сказати, що значення типове."""
+    if field not in ("priority", "category"):
+        return _value(field, value)
+    why = two("правило не спрацювало, взято типову", "no rule matched, this is the default")
+    return _tag(field, value, default) + (f'<small>{why}</small>' if default else "")
+
+
+def browser_rules() -> str:
+    """Правила з demo.py і готові клітинки картки для скрипта сторінки. Другої копії в ньому немає."""
+    pairs = lambda rules: [[value.value, pattern] for value, pattern in rules]  # noqa: E731
+    default = demo.classify({"id": "", "raw_text": ""}).category.value
+    data = {
+        "rules": {"category": pairs(demo.CATEGORY_RULES), "target_department": pairs(demo.DEPARTMENT_RULES),
+                  "priority": pairs(demo.PRIORITY_RULES), "mentioned_deadline": [["", demo.DEADLINE]]},
+        "enough_words": demo.ENOUGH_WORDS, "never_vague": Category.OUT_OF_SCOPE.value,
+        "reasons": demo.REASONS, "meaning": demo.MEANING,
+        "cells": {
+            "priority": {p.value: _cell("priority", p.value) for p in Priority},
+            "category": {c.value: _cell("category", c.value) for c in Category} | {"": _cell("category", default, True)},
+            "target_department": {d.value: _cell("target_department", d.value) for d in Department} | {"": _cell("target_department", None)},
+            "needs_clarification": {"true": _cell("needs_clarification", True), "false": _cell("needs_clarification", False)},
+            "mentioned_deadline": {"": two(*NOT_NAMED), "odd": ODD_DUE},
+        },
+    }
+    return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")  # «</script>» у даних не закриє скрипт
 
 
 class Ticket:
@@ -100,16 +140,19 @@ class Ticket:
     def __init__(self, r: ClassifiedRequest, tr: dict, gold: dict | None):
         self.r, self.tr, self.gold, self.data = r, tr, gold, r.model_dump(mode="json")
         self.rules = r.processing_status is ProcessingStatus.DEMO
+        self.default = self.rules and r.confidence < 0.5  # 0.3 у demo.py: жодне правило категорії не спрацювало
         self.wrong = [f for f in FIELDS if gold and gold[f] != self.data[f]]
         # Правила не пишуть теми, у них це початок самого повідомлення
-        self.subject = two(r.short_summary, self.en("short_summary"))
+        self.subject = two(*(x if x.endswith("..") else x.removesuffix(".") for x in (r.short_summary, self.en("short_summary"))))
         self.link = "#" + quote(r.id)
 
     def en(self, field: str) -> str:
+        translated = self.tr.get("raw_text") or self.r.raw_text
         if self.rules and field == "short_summary":
-            return self.tr.get("raw_text") or self.data[field]
+            return (translated if translated != self.r.raw_text else self.data[field]) if translated.strip() else "[empty message]"
         if self.rules and field == "priority_reason":
-            return demo.reason_en(self.data[field])
+            reason = demo.reason_en(self.data[field])
+            return reason if translated == self.r.raw_text else reason.replace("in the text", "in the original")
         return self.tr.get(field) or self.data[field] or ""
 
     def lines(self, field: str) -> str:
@@ -125,13 +168,13 @@ class Ticket:
             flags += f'<span class="flag">{icon("same")}{two("Повтор", "Repeated")}</span> '
         if self.wrong:
             n = len(self.wrong)
-            flags += f'<span class="flag bad">{icon("differs")}{two(f"{n} з {len(FIELDS)} не як у мітці", f"{n} of {len(FIELDS)} unlike the label")}</span>'
+            flags += f'<span class="flag bad">{icon("differs")}{two(f"помилок: {n} з {len(FIELDS)}", f"{n} of {len(FIELDS)} wrong")}</span>'
         return f"""<li data-priority="{r.priority.value}" data-ask="{int(r.needs_clarification)}" data-same="{int(bool(r.related_request_ids))}"
  data-wrong="{int(bool(self.wrong))}" data-department="{escape(data["target_department"] or "")}">
 <a class="row" href="{self.link}"{' aria-current="true"' if first else ""}>
 <span class="level">{_tag("priority", data["priority"])}</span>
 <span class="subject">{self.subject}</span>
-<span class="about">{_tag("category", data["category"])} <span class="from">{icon(CHANNEL_ICON.get(r.channel.lower(), "chat"))}{escape(r.channel)}</span> {flags}</span>
+<span class="about">{_tag("category", data["category"], self.default)} <span class="from">{icon(CHANNEL_ICON.get(r.channel.lower(), "chat"))}{escape(r.channel)}</span> {flags}</span>
 <span class="department">{_value("target_department", data["target_department"])}</span>
 <span class="due">{icon("clock") + "<span>" + two(due, self.en("mentioned_deadline")) + "</span>" if due else ""}</span>
 {when(r.timestamp)}
@@ -139,7 +182,9 @@ class Ticket:
 
     def card(self, subjects: dict[str, str], first: bool) -> str:
         r, data, tr = self.r, self.data, self.tr
-        original = f'<details class="for-en"><summary>{two("Оригінал", "Original in Ukrainian")}</summary><p lang="uk">{escape(r.raw_text)}</p></details>' if tr.get("raw_text") not in (None, "", r.raw_text) else ""
+        original = "Original in Ukrainian" if r.language is Language.UK else "Original"
+        original = f'<details class="for-en"><summary>{icon("down")}{two("Оригінал", original)}</summary><p lang="uk">{escape(r.raw_text)}</p></details>' if tr.get("raw_text") not in (None, "", r.raw_text) else ""
+        source = f'<p class="from">{icon(CHANNEL_ICON.get(r.channel.lower(), "chat"))}<b>{escape(r.channel)}</b> {when(r.timestamp, year=True)}</p>' if r.channel or r.timestamp else ""
         body = "" if self.rules else f'<p class="summary">{self.subject}</p>'
         if r.processing_status is ProcessingStatus.FALLBACK:
             body += f'<p class="note bad">{two("Відповіді немає, розібрати вручну", "No answer, a person has to read it")}: {escape(r.error or "")}</p>'
@@ -152,35 +197,37 @@ class Ticket:
         if r.related_request_ids:
             links = "".join(f'<li><a href="#{quote(i)}">{escape(i)}</a> {subjects.get(i, "")}</li>' for i in r.related_request_ids)
             body += f'<h4>{two("Те саме просять у", "Same request as")}</h4><ul class="same">{links}</ul>'
-        return f"""<article class="ticket{" current" if first else ""}" id="{escape(r.id)}">
+        return f"""<article class="ticket{" current" if first else ""}{" by-rules" if self.rules else ""}" id="{escape(r.id)}">
 <h2>{escape(r.id)}</h2>
-<div class="letter"><p class="from">{icon(CHANNEL_ICON.get(r.channel.lower(), "chat"))}<b>{escape(r.channel)}</b> {when(r.timestamp, year=True)}</p>
+<div class="letter">{source}
 <blockquote>{two(r.raw_text, tr.get("raw_text") or r.raw_text)}</blockquote>{original}</div>
-<h3>{two("Що зрозуміли правила", "What the keyword rules understood") if self.rules else two("Що зрозуміла програма", "What the program understood")}</h3>
+<h3>{two("Що зрозуміли правила за словами", "What the keyword rules understood") if self.rules else two("Що зрозумів Gemini", "What Gemini understood")}</h3>
 {body}{self.fields()}
 <h4>{two("Чому такий пріоритет", "Why this priority")}</h4><p class="why">{two(r.priority_reason, self.en("priority_reason"))}</p>
 </article>"""
 
     def fields(self) -> str:
-        """Поля звернення, а поруч правильна мітка, якщо вона є."""
+        """Поля звернення, а поруч правильна відповідь, якщо вона є."""
         order = ["priority", "category", "target_department", "needs_clarification"]
         rows = ""
         for f in order:
-            shown = _tag(f, self.data[f]) if f in ("priority", "category") else _value(f, self.data[f])
             check = ""
             if self.gold:
                 right = f"<b>{_value(f, self.gold[f])}</b>" if f in self.wrong else two("так само", "same")
-                check = f"<td>{icon('differs' if f in self.wrong else 'check')}{right}</td>"
-            rows += f'<tr{" class=wrong" if f in self.wrong else ""}><th scope="row">{two(*FIELD[f])}</th><td>{shown}</td>{check}</tr>'
+                check = f'<td><span class="check">{icon("differs" if f in self.wrong else "check")}{right}</span></td>'
+            rows += (f'<tr{" class=wrong" if f in self.wrong else ""}><th scope="row">{two(*FIELD[f])}</th>'
+                     f'<td data-field="{f}">{_cell(f, self.data[f], self.default and f == "category")}</td>{check}</tr>')
         due = self.r.mentioned_deadline.strip()
-        due = two(due, self.en("mentioned_deadline")) if due else two("Не названо", "Not named")
-        rows += f'<tr><th scope="row">{two("Строк", "Due")}</th><td>{due}</td>{"<td>" + two("не звіряли", "not checked") + "</td>" if self.gold else ""}</tr>'
+        value = two(due, self.en("mentioned_deadline")) if due else two(*NOT_NAMED)
+        if due and self.r.priority is Priority.LOW:  # та сама перевірка, що в report.py
+            value += ODD_DUE
+        rows += f'<tr><th scope="row">{two("Строк", "Due")}</th><td data-field="mentioned_deadline">{value}</td>{"<td>" + two("не звіряли", "not checked") + "</td>" if self.gold else ""}</tr>'
         head, verdict = "", ""
         if self.gold:
             n, of = len(self.wrong), len(order)
-            head = f'<thead><tr><td></td><th scope="col">{two("Програма", "Program")}</th><th scope="col">{two("Мітка вручну", "Label by hand")}</th></tr></thead>'
-            verdict = (f'<p class="verdict bad">{icon("differs")}{two(f"{n} з {of} полів не як у мітці, поставленій вручну", f"{n} of {of} fields differ{"s" if n == 1 else ""} from the label written by hand")}</p>'
-                       if n else f'<p class="verdict">{icon("check")}{two(f"Усі {of} поля збіглися з міткою, поставленою вручну", f"All {of} fields match the label written by hand")}</p>')
+            head = f'<thead><tr><td></td><th scope="col">{two("Відповідь", "Answer")}</th><th scope="col">{two("Як правильно", "Correct")}</th></tr></thead>'
+            verdict = (f'<p class="verdict bad">{icon("differs")}{two(f"Неправильно: {n} з {of} полів", f"{n} of {of} fields {"is" if n == 1 else "are"} wrong")}</p>'
+                       if n else f'<p class="verdict">{icon("check")}{two(f"Усі {of} поля правильні", f"All {of} fields are right")}</p>')
         return f'{verdict}<table class="fields">{head}<tbody>{rows}</tbody></table>'
 
 
@@ -190,8 +237,9 @@ def one_set(key: str, note: tuple, results: list[ClassifiedRequest], gold: dict 
     tickets = []
     for r in sorted(results, key=lambda r: order.index(r.priority)):
         tr = known.get((r.id, r.raw_text), {})
-        # Відповіді перекладено лише для збереженого прогону: новий прогін відповість іншими словами
-        tickets.append(Ticket(r, tr if saved else {"raw_text": tr.get("raw_text")}, gold and gold[r.id]))
+        # Відповіді перекладено для збереженого прогону і для правил: новий прогін моделі відповість іншими словами
+        fixed = saved or r.processing_status is ProcessingStatus.DEMO
+        tickets.append(Ticket(r, tr if fixed else {"raw_text": tr.get("raw_text")}, gold and gold[r.id]))
     subjects = {t.r.id: t.subject for t in tickets}
     count = lambda test: sum(1 for t in tickets if test(t))  # noqa: E731
     views = [("all", "", len(tickets), two("Усі", "All")),
@@ -199,20 +247,23 @@ def one_set(key: str, note: tuple, results: list[ClassifiedRequest], gold: dict 
              ("ask", "1", count(lambda t: t.r.needs_clarification), two("Спершу уточнити", "Ask first")),
              ("same", "1", count(lambda t: t.r.related_request_ids), two("Повторюються", "Repeated"))]
     if gold:
-        views.append(("wrong", "1", count(lambda t: t.wrong), two("Не як у мітці", "Unlike the label")))
+        views.append(("wrong", "1", count(lambda t: t.wrong), two("З помилками", "Mistakes")))
     button = lambda by, value, n, name: (  # noqa: E731
         f'<button type="button" data-by="{by}" data-value="{escape(value)}" aria-pressed="{str(by == "all").lower()}"{"" if n else " disabled"}>'
         f'<span class="name">{name}</span> <span class="count">{n}</span></button>')
     departments = Counter(t.data["target_department"] or "" for t in tickets)
-    departments = "".join(button("department", d, n, _value("target_department", d)) for d, n in sorted(departments.items(), key=lambda x: (not x[0], -x[1])))
+    departments = sorted(departments.items(), key=lambda x: (not x[0], -x[1]))
+    names = {d: _names("target_department", d) for d, _ in departments}
+    option = lambda value, uk, en: f'<option value="{escape(value)}" {label(uk, en)}>{escape(en)}</option>'  # noqa: E731
     column = lambda uk, en: f"<span>{two(uk, en)}</span>"  # noqa: E731
     return f"""<div class="set{" current" if first else ""}" id="{key}">
 <nav class="views" {label("Подання", "Views")}>
-<div><h2>{two("Подання", "Views")}</h2>{"".join(button(*v) for v in views)}</div>
-<div><h2>{two("Відділи", "Departments")}</h2>{departments}</div></nav>
+<div class="strip"><h2>{two("Подання", "Views")}</h2>{"".join(button(*v) for v in views)}</div>
+<div class="departments"><h2>{two("Відділи", "Departments")}</h2>{"".join(button("department", d, n, two(*names[d])) for d, n in departments)}</div>
+<div class="choose"><select {label("Відділ", "Department")}>{option("all", "Відділ: усі", "Department: all")}{"".join(option(d, *(f"{name} {n}" for name in names[d])) for d, n in departments)}</select>{icon("down")}</div></nav>
 <section class="queue">
-<div class="head"><p><strong class="title">{views[0][3]}</strong> <span class="count">{len(tickets)}</span></p><p class="about-set">{two(*note)}</p>
-<p class="keys"><kbd>↑</kbd> <kbd>↓</kbd> {two("або", "or")} <kbd>J</kbd> <kbd>K</kbd></p></div>
+<div class="head"><p><strong class="title">{views[0][3]}</strong> <span class="count">{len(tickets)}</span></p>
+<p class="keys"><kbd>↓</kbd> <kbd>↑</kbd> {two("або", "or")} <kbd>J</kbd> <kbd>K</kbd>{two(": гортати", " to move")}</p><p class="about-set">{two(*note)}</p></div>
 <div class="columns" aria-hidden="true">{column("Пріоритет", "Priority")}{column("Звернення", "Request")}{column("Відділ", "Department")}{column("Строк", "Due")}{column("Надійшло", "Received")}</div>
 <ol>{"".join(t.row(i == 0) for i, t in enumerate(tickets))}</ol></section>
 <section class="open-request" {label("Відкрите звернення", "Open request")}>
@@ -221,12 +272,41 @@ def one_set(key: str, note: tuple, results: list[ClassifiedRequest], gold: dict 
 <div class="scroll" tabindex="0" role="region" {label("Звернення", "Request")}>{"".join(t.card(subjects, i == 0) for i, t in enumerate(tickets))}</div></section></div>"""
 
 
-def page(sets: list[tuple], quality: str = "", saved: bool = False) -> str:
-    """sets: (ключ, назва, пояснення, результати, мітки). saved: це прогін, відповіді якого перекладено."""
+def own_message(hits: int, total: int) -> str:
+    """Місце для власного повідомлення. Картка та сама, її порожні клітинки заповнює скрипт сторінки."""
+    card = Ticket(demo.classify({"id": "own-card", "raw_text": ""}), {}, None).card({}, False)
+    examples = [
+        ("Зламався експорт рахунків, треба терміново", "The sales dashboard is broken, please fix it asap"),
+        ("дякую за бота, тільки він з учорашнього вечора мовчить", "thanks for the bot, only it has been silent since last night"),
+        ("Подивіться, будь ласка, чому цифри знову не сходяться", "Could you check why the numbers do not add up again?"),
+    ]
+    buttons = "".join(f'<li><button type="button">{two(*e)}</button></li>' for e in examples)
+    return f"""<section class="own" id="own">
+<div class="form"><h2>{two("Своє повідомлення", "Your message")}</h2>
+<p>{two(f"Його розберуть правила за словами, просто в браузері. Це не модель: на складнішому наборі вони вгадали {hits} категорії з {total}.", f"Keyword rules will read it, right in your browser. They are not the model: on the harder set they got {hits} categories of {total} right.")}
+<span class="for-en" lang="en">Most of their words are Ukrainian; in English try “bug”, “report” or “asap”.</span></p>
+<textarea rows="5" spellcheck="false" {label("Напишіть або вставте повідомлення", "Write or paste a message")}></textarea>
+<p class="heard" role="status"></p></div>
+<div class="result scroll" tabindex="0" role="region" {label("Розібране повідомлення", "The message as a ticket")}>
+<p class="empty">{icon("queue")}{two("Тут з’явиться картка звернення", "The ticket will appear here")}</p>{card}</div>
+<div class="more"><h3>{two("Приклади", "Examples")}</h3><ul class="examples">{buttons}</ul>
+<h3>{two("Щоб відповіла модель", "To get the answer of the model")}</h3>
+<p>{two("Потрібні Python і свій ключ Gemini у файлі .env. Повідомлення покладіть у CSV зі стовпцями id і raw_text:", "You need Python and your own Gemini key in the file .env. Put the messages in a CSV with the columns id and raw_text:")}</p>
+<pre><code>python main.py --input my.csv</code></pre>
+<p><a href="https://github.com/LatkoArtem/request-triage-llm#run-it">{two("Усі кроки в README", "All the steps, in the README")}</a></p></div>
+</section>"""
+
+
+def page(sets: list[tuple], quality: str = "", own: str = "", saved: bool = False) -> str:
+    """
+    sets: (ключ, назва, пояснення, результати, правильні відповіді). saved: це прогін, відповіді якого перекладено.
+    Частина назви в дужках [ ] на телефоні не показується.
+    """
     tabs = ""
     if len(sets) > 1:
+        names = [(key, name) for key, name, *_ in sets] + ([("own", ("Своє[ повідомлення]", "Your message"))] if own else [])
         tabs = f'<nav class="tabs" {label("Набір повідомлень", "Set of messages")}>' + "".join(
-            f'<a href="#{key}"{" aria-current=true" if i == 0 else ""}>{two(*name)}</a>' for i, (key, name, *_) in enumerate(sets)) + "</nav>"
+            f'<a href="#{key}"{" aria-current=true" if i == 0 else ""}>{two(*name).replace("[", "<span class=wide>").replace("]", "</span>")}</a>' for i, (key, name) in enumerate(names)) + "</nav>"
     font = lambda subset, weight: b64encode((HERE / f"fonts/fira-sans-{subset}-{weight}-normal.woff2").read_bytes()).decode()  # noqa: E731
     parts = {
         "FONTS": "\n".join(
@@ -236,7 +316,9 @@ def page(sets: list[tuple], quality: str = "", saved: bool = False) -> str:
         "ACCURACY_LINK": f'<a href="#accuracy">{icon("accuracy")}<span>{two("Точність", "Accuracy")}</span></a>' if quality else "",
         "TABS": tabs,
         "SETS": "".join(one_set(key, note, results, gold, i == 0, saved) for i, (key, _, note, results, gold) in enumerate(sets)),
+        "OWN": own,
         "QUALITY": f'<section class="accuracy" id="accuracy">{quality}</section>' if quality else "",
+        "RULES": browser_rules(),
     }
     # Спершу шаблон, потім дані: повідомлення з «{{…}}» усередині не має нічого підставити
     html = (HERE / "report_page.html").read_text(encoding="utf-8")
@@ -245,14 +327,15 @@ def page(sets: list[tuple], quality: str = "", saved: bool = False) -> str:
 
 
 def quality_table(groups: list[tuple]) -> str:
-    """groups: (назва набору, [(хто відповідав, збіги за полями, скільки всього)])."""
+    """groups: (назва набору, [(хто відповідав, збіги за полями, скільки всього)]). Останній стовпець: точка порівняння."""
     top = "".join(f"<th scope='colgroup' colspan='{len(columns)}'>{two(*name)}</th>" for name, columns in groups)
     columns = [c for _, group in groups for c in group]
     head = "".join(f"<th scope='col'>{two(*name)}</th>" for name, *_ in columns)
     rows = "".join(
         f"<tr><th scope='row'>{two(*FIELD[f])}</th>" + "".join(f"<td style='--part:{hits[f] / total:.0%}'>{hits[f]}/{total}</td>" for _, hits, total in columns) + "</tr>"
         for f in FIELDS)
-    return f"<table><thead><tr><td></td>{top}</tr><tr><td></td>{head}</tr></thead><tbody>{rows}</tbody></table>"
+    caption = two("Скільки відповідей збіглося з тими, що записала людина", "How many answers match the ones a person wrote down")
+    return f"<table><caption>{caption}</caption><colgroup>{"<col>" * (len(columns) + 1)}</colgroup><thead><tr><td></td>{top}</tr><tr><td></td>{head}</tr></thead><tbody>{rows}</tbody></table>"
 
 
 def build_site(out: Path) -> None:
@@ -268,36 +351,42 @@ def build_site(out: Path) -> None:
 
     dump = lambda results: {r.id: r.model_dump(mode="json") for r in results}  # noqa: E731
     known_n, hard_n = len(known), len(hard)
-    paragraphs = [
-        ("Перший набір надто легкий. Правила написано саме під ці повідомлення, тому там вони майже не поступаються моделі.",
-         "The first set is too easy. The rules were written for these very messages, so there they are almost as good as the model."),
-        ("Складніший набір навмисно без знайомих слів: іронія, кілька прохань в одному, спокійне «все горить» і термінове без жодного такого слова. Мітки до нього записано до першого запуску. Категорію правила вгадують рідше, ніж якби на все відповідати найчастішою міткою, як в останньому стовпці.",
-         "The harder set avoids familiar words on purpose: irony, several requests in one, a calm “everything is on fire” and urgent things without a single urgent word. Its labels were written before the first run. The rules get the category right less often than if every answer were the most common label, as in the last column."),
-        ("Модель на складнішому наборі ще не запускали: для цього потрібен ключ.",
-         "The model has not been run on the harder set yet, that needs a key."),
-    ]
     always_the_same = {f: Counter(g[f] for g in hard_gold.values()).most_common(1)[0][1] for f in FIELDS}
+    rules_hard = score(hard_gold, dump(rules["hard"]))[0]
+    hits, best = rules_hard["category"], always_the_same["category"]
+    paragraphs = [
+        ("Перший набір надто легкий. Правила написано саме під ці повідомлення з тестового завдання, тому там вони майже не поступаються моделі.",
+         "The first set is too easy. The rules were written for these very messages of the test assignment, so there they are almost as good as the model."),
+        ("Складніші повідомлення або обходять слова, які шукають правила, або вживають їх в іншому значенні: іронія, кілька прохань в одному, спокійне «все горить», аварія без жодного термінового слова. Правильні відповіді записано до першого запуску.",
+         "The harder messages either avoid the words the rules look for or use them in another sense: irony, several requests in one, a calm “everything is on fire”, an outage without a single urgent word. The correct answers were written before the first run."),
+        ("Два складніші повідомлення, REQ\u2011117 і REQ\u2011120, про те саме. Правила цієї пари не знайшли.",
+         "Two of the harder messages, REQ\u2011117 and REQ\u2011120, are about the same thing. The rules did not find this pair."),
+        ("Gemini на складнішому наборі ще не запускали: для цього потрібен ключ.",
+         "Gemini has not been run on the harder set yet, that needs a key."),
+    ]
+    by_rules = ("Правила за словами", "Keyword rules")
     quality = (
-        f"<h2>{two('Наскільки це правильно', 'How good is it')}</h2>"
-        f"<p>{two('Скільки відповідей збіглося з мітками, поставленими вручну.', 'How many answers match the labels written by hand.')}</p>"
-        + quality_table([
+        f"<h2>{two('Точність', 'Accuracy')}</h2><p class='lead'>"
+        + two(f"У складнішому наборі правила за словами вгадали {hits} категорії з {hard_n}. Якби на все відповідати найчастішою категорією, вийшло б {best} з {hard_n}.",
+              f"In the harder set the keyword rules got the category right {hits} times out of {hard_n}. Always answering with the most common category would be right {best} times.")
+        + "</p>" + quality_table([
             (("Перший набір", "First set"), [
                 (("Gemini", "Gemini"), score(gold, dump(model))[0], known_n),
-                (("Прості правила", "Keyword rules"), score(gold, dump(rules["known"]))[0], known_n)]),
+                (by_rules, score(gold, dump(rules["known"]))[0], known_n)]),
             (("Складніший набір", "Harder set"), [
-                (("Прості правила", "Keyword rules"), score(hard_gold, dump(rules["hard"]))[0], hard_n),
-                (("Одна відповідь на все", "One answer for all"), always_the_same, hard_n)]),
+                (by_rules, rules_hard, hard_n),
+                (("Завжди найчастіша відповідь", "Always the most common answer"), always_the_same, hard_n)]),
         ])
-        + "".join(f"<p>{two(*p)}</p>" for p in paragraphs)
-        + f"<p><a href='https://github.com/LatkoArtem/request-triage-llm#how-good-are-the-answers'>{two('Межі цих чисел у README', 'The limits of these numbers, in the README')}</a></p>"
+        + "<div class='notes'>" + "".join(f"<p>{two(*p)}</p>" for p in paragraphs)
+        + f"<p><a href='https://github.com/LatkoArtem/request-triage-llm#how-good-are-the-answers'>{two('Межі цих чисел у README', 'The limits of these numbers, in the README')}</a></p></div>"
     )
     sets = [
-        ("first", ("18 повідомлень, Gemini", "18 messages, Gemini"),
-         ("Збережений прогін Gemini з 1 серпня 2026 року. Повідомлення з тестового завдання.", "A saved Gemini run from 1 August 2026. The messages come from the test assignment."), model, gold),
-        ("harder", ("20 складніших, правила", "20 harder ones, keyword rules"),
-         ("Вигадані повідомлення, розібрані без моделі, правилами за ключовими словами. Видно, де вони помиляються.", "Invented messages, read by keyword rules without a model. You can see where they fail."), rules["hard"], hard_gold),
+        ("first", (f"Gemini, {known_n}", f"Gemini, {known_n}"),
+         ("Збережений прогін Gemini з 1 серпня 2026 року. Правильні відповіді записала людина.", "A saved Gemini run from 1 August 2026. A person wrote the correct answers."), model, gold),
+        ("harder", (f"Правила[ за словами], {hard_n}", f"Keyword rules, {hard_n}"),
+         ("Вигадані складніші повідомлення, без моделі. Правильні відповіді записала людина.", "Invented, harder messages, no model. A person wrote the correct answers."), rules["hard"], hard_gold),
     ]
-    (out / "index.html").write_text(page(sets, quality, saved=True), encoding="utf-8")
+    (out / "index.html").write_text(page(sets, quality, own_message(hits, hard_n), saved=True), encoding="utf-8")
     print(f"Готово: {out.as_posix()}/index.html")
 
 
